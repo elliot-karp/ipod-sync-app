@@ -53,7 +53,7 @@ Place standalone `yt-dlp` and static `arm64` `ffmpeg` binaries in `Resources/bin
 ```bash
 mkdir -p Resources/bin
 curl -L https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o Resources/bin/yt-dlp
-curl -L https://www.martin-riedl.de/download/macos/arm64/release/ffmpeg.zip -o /tmp/ffmpeg.zip
+curl -L "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o /tmp/ffmpeg.zip
 unzip -o /tmp/ffmpeg.zip -d Resources/bin && chmod +x Resources/bin/yt-dlp Resources/bin/ffmpeg
 ```
 

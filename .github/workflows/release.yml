@@ -21,7 +21,7 @@ jobs:
         run: |
           mkdir -p Resources/bin
           curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o Resources/bin/yt-dlp
-          curl -fsSL https://www.martin-riedl.de/download/macos/arm64/release/ffmpeg.zip -o /tmp/ffmpeg.zip
+          curl -fsSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o /tmp/ffmpeg.zip
           unzip -o /tmp/ffmpeg.zip -d Resources/bin
           chmod +x Resources/bin/yt-dlp Resources/bin/ffmpeg
 
