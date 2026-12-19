@@ -1,0 +1,40 @@
+name: Release DMG
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish iPod Sync.dmg
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch standalone yt-dlp & static arm64 ffmpeg
+        run: |
+          mkdir -p Resources/bin
+          curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o Resources/bin/yt-dlp
+          curl -fsSL https://www.martin-riedl.de/download/macos/arm64/release/ffmpeg.zip -o /tmp/ffmpeg.zip
+          unzip -o /tmp/ffmpeg.zip -d Resources/bin
+          chmod +x Resources/bin/yt-dlp Resources/bin/ffmpeg
+
+      - name: Package iPod Sync.app & iPod Sync.dmg
+        env:
+          APP_VERSION: ${{ github.ref_name }}
+          SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
+        run: |
+          CLEAN_VERSION="${APP_VERSION#v}"
+          APP_VERSION="${CLEAN_VERSION}" ./scripts/make-dmg.sh
+
+      - name: Upload iPod Sync.dmg to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/iPod Sync.dmg
+          generate_release_notes: true

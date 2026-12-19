@@ -1,0 +1,10 @@
+.DS_Store
+/.build
+/build
+/Packages
+xcuserdata/
+*.xcodeproj
+.spotify-client-id
+Resources/bin/yt-dlp
+Resources/bin/ffmpeg
+Resources/bin/ffprobe
