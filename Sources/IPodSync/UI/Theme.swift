@@ -1,32 +1,118 @@
 import SwiftUI
 import AppKit
 
+/// User-selectable 3-way theme preference synced to system appearance when `.system`.
+public enum ThemePreference: String, CaseIterable, Identifiable {
+    case light = "light"
+    case dark = "dark"
+    case system = "system"
+
+    public static let defaultsKey = "ipodsync.themePreference"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .light: return "Light"
+        case .dark: return "Dark"
+        case .system: return "Auto"
+        }
+    }
+
+    public var fullLabel: String {
+        switch self {
+        case .light: return "Light (Sepia)"
+        case .dark: return "Dark (OLED)"
+        case .system: return "System Auto"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        case .system: return "circle.lefthalf.filled"
+        }
+    }
+
+    public var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .light: return .light
+        case .dark: return .dark
+        case .system: return nil
+        }
+    }
+
+    public var nsAppearance: NSAppearance? {
+        switch self {
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        case .system: return nil
+        }
+    }
+}
+
 public enum AppTheme {
-    // MARK: - Core Surfaces (Obsidian Glass Studio)
-    public static let canvas = Color(red: 0.043, green: 0.047, blue: 0.059)          // #0B0C0F
-    public static let sidebarBg = Color(red: 0.059, green: 0.063, blue: 0.078)       // #0F1014
-    public static let cardBg = Color(red: 0.082, green: 0.090, blue: 0.114)          // #15171D
-    public static let cardElevated = Color(red: 0.106, green: 0.116, blue: 0.145)    // #1B1D25
-    public static let drawerBg = Color(red: 0.075, green: 0.082, blue: 0.104)        // #13151B
+    // MARK: - Dynamic Color Helper
 
-    // MARK: - Accents
-    public static let emerald = Color(red: 0.114, green: 0.725, blue: 0.329)         // #1DB954 Spotify Emerald
-    public static let emeraldSoft = Color(red: 0.180, green: 0.820, blue: 0.420)
-    public static let lcdBacklightTop = Color(red: 0.79, green: 0.87, blue: 0.93)    // 2004 4th-Gen EL Backlight
-    public static let lcdBacklightBottom = Color(red: 0.67, green: 0.77, blue: 0.85)
-    public static let lcdInk = Color(red: 0.10, green: 0.15, blue: 0.20)
-    public static let iceAccent = Color(red: 0.48, green: 0.73, blue: 0.96)
-    public static let amberWarn = Color(red: 0.96, green: 0.68, blue: 0.22)
-    public static let coralDanger = Color(red: 0.95, green: 0.34, blue: 0.36)
+    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return nsColor(hex: isDark ? dark : light)
+        })
+    }
 
-    // MARK: - Borders & Hairlines
-    public static let hairline = Color.white.opacity(0.07)
-    public static let specularBorder = Color.white.opacity(0.11)
-    public static let textPrimary = Color.white.opacity(0.95)
-    public static let textSecondary = Color.white.opacity(0.58)
-    public static let textMuted = Color.white.opacity(0.36)
+    private static func nsColor(hex: UInt32, alpha: CGFloat = 1.0) -> NSColor {
+        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+        let b = CGFloat(hex & 0xFF) / 255.0
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: alpha)
+    }
 
-    // MARK: - Helpers
+    // MARK: - Core Semantic Tokens
+    // Light Mode — "Sepia / Parchment" (Zed-inspired)
+    // Dark Mode  — "All Black" (OLED / Monochrome)
+
+    /// Main content canvas (#F9F2DC light / #000000 dark)
+    public static let bgMain = dynamic(light: 0xF9F2DC, dark: 0x000000)
+
+    /// Sidebar, header pane, and docked bottom player bar (#EFE6C8 light / #0A0A0A dark)
+    public static let bgSidebar = dynamic(light: 0xEFE6C8, dark: 0x0A0A0A)
+
+    /// Subtle warm / monochrome hover surface (#E5D9B5 light / #141414 dark)
+    public static let bgHover = dynamic(light: 0xE5D9B5, dark: 0x141414)
+
+    /// Selected nav item / active control surface (#DDD0A8 light / #1C1C1E dark)
+    public static let bgActive = dynamic(light: 0xDDD0A8, dark: 0x1C1C1E)
+
+    /// Crisp 1px pane dividers and control strokes (#D6C9A3 light / #1F1F22 dark)
+    public static let border = dynamic(light: 0xD6C9A3, dark: 0x1F1F22)
+
+    /// Primary ink (#2B251D deep espresso light / #EDEDED crisp off-white dark)
+    public static let textPrimary = dynamic(light: 0x2B251D, dark: 0xEDEDED)
+
+    /// Muted metadata, counts, sizes (#6E6352 warm brown light / #7A7A7E muted gray dark)
+    public static let textSecondary = dynamic(light: 0x6E6352, dark: 0x7A7A7E)
+
+    /// Accent color (#9A4A1C rust/amber light / #FFFFFF monochrome dark)
+    public static let accent = dynamic(light: 0x9A4A1C, dark: 0xFFFFFF)
+
+    /// Foreground on accent fill (#FDF9EC light / #000000 dark)
+    public static let accentFg = dynamic(light: 0xFDF9EC, dark: 0x000000)
+
+    /// Restrained destructive / error ink (non-neon)
+    public static let danger = dynamic(light: 0xA83226, dark: 0xD9534F)
+
+    /// Modal backdrop scrim
+    public static let modalScrim = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.72)
+            : NSColor(srgbRed: 0.17, green: 0.145, blue: 0.114, alpha: 0.36)
+    })
+
+    // MARK: - Formatting Helpers
+
     public static func formatBytes(_ bytes: Int64) -> String {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useMB, .useGB]

@@ -407,7 +407,8 @@ public final class IPodLibraryStore: @unchecked Sendable {
     public func syncSpotifyPlaylist(
         spotifyPlaylistID: String,
         name: String,
-        orderedTrackDBIDs: [UInt64]
+        orderedTrackDBIDs: [UInt64],
+        overwriteExistingName: Bool = false
     ) throws -> IPodLibrarySnapshot {
         lock.lock()
         defer { lock.unlock() }
@@ -419,7 +420,9 @@ public final class IPodLibraryStore: @unchecked Sendable {
 
         if let existingPlaylistID = meta.spotifyPlaylistToID[spotifyPlaylistID],
            let idx = db.playlists.firstIndex(where: { $0.id == existingPlaylistID && !$0.isMaster && !$0.isPodcasts }) {
-            db.playlists[idx].name = cleanName
+            if overwriteExistingName || db.playlists[idx].name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                db.playlists[idx].name = cleanName
+            }
             db.playlists[idx].memberDBIDs = filteredMembers
             db.playlists[idx].timestamp = Date()
         } else {

@@ -29,6 +29,8 @@ private struct PlaylistDirectoryNode: Identifiable {
     let name: String
     let linkedSpotifyID: String?
     let missingFromSpotifyCount: Int?
+    let upstreamChangedSpotifyName: String?
+    let isSyncingNow: Bool
     let isUnsortedBucket: Bool
     let tracks: [IPodTrack]
 
@@ -86,12 +88,13 @@ private struct IPodDetailInnerView: View {
         baseTracks.filter(matchesSearch)
     }
 
-    /// Builds collapsible directory folders for every playlist + an "Unsorted Songs" folder for tracks in no playlist.
     private var directoryNodes: [PlaylistDirectoryNode] {
         let music = app.snapshot.musicTracks
         let musicByID = Dictionary(uniqueKeysWithValues: music.map { ($0.dbid, $0) })
         var assignedIDs = Set<UInt64>()
         var nodes: [PlaylistDirectoryNode] = []
+
+        let activeIPodPLIDs = app.activelySyncingIPodPlaylistIDs
 
         for pl in app.snapshot.userPlaylists {
             let members = pl.memberDBIDs.compactMap { musicByID[$0] }
@@ -120,11 +123,16 @@ private struct IPodDetailInnerView: View {
                     name: pl.name,
                     linkedSpotifyID: spID,
                     missingFromSpotifyCount: missingCount,
+                    upstreamChangedSpotifyName: app.upstreamChangedSpotifyName(for: pl),
+                    isSyncingNow: activeIPodPLIDs.contains(pl.id),
                     isUnsortedBucket: false,
                     tracks: visibleTracks
                 )
             )
         }
+
+        // Float actively syncing playlists to the top while syncing; once done, they drop back into their normal order
+        nodes = nodes.filter(\.isSyncingNow) + nodes.filter { !$0.isSyncingNow }
 
         let unsorted = music.filter { !assignedIDs.contains($0.dbid) }.filter(matchesSearch)
         if !unsorted.isEmpty {
@@ -135,6 +143,8 @@ private struct IPodDetailInnerView: View {
                     name: "Unsorted Songs",
                     linkedSpotifyID: nil,
                     missingFromSpotifyCount: nil,
+                    upstreamChangedSpotifyName: nil,
+                    isSyncingNow: false,
                     isUnsortedBucket: true,
                     tracks: unsorted
                 )
@@ -151,22 +161,17 @@ private struct IPodDetailInnerView: View {
         baseTracks.reduce(0) { $0 + Int64($1.fileSize) }
     }
 
-    private var bottomInsetHeight: CGFloat {
-        var h: CGFloat = 18
-        if app.activeBackup != nil { h += 82 }
-        if app.activeSync != nil { h += 82 }
-        if player.currentTrack != nil { h += 86 }
-        return h
-    }
-
     var body: some View {
         ZStack {
             if app.activeDevice == nil {
-                unpluggedHeroState
+                unpluggedState
             } else {
                 VStack(spacing: 0) {
-                    ipodHeroHeader
-                    Divider().overlay(AppTheme.hairline)
+                    ipodTopHeaderPane
+
+                    Rectangle()
+                        .fill(AppTheme.border)
+                        .frame(height: 1)
 
                     if baseTracks.isEmpty {
                         emptyLibraryState
@@ -174,7 +179,10 @@ private struct IPodDetailInnerView: View {
                         directoryTreeView
                     } else {
                         tableHeader
-                        Divider().overlay(AppTheme.hairline)
+
+                        Rectangle()
+                            .fill(AppTheme.border)
+                            .frame(height: 1)
 
                         ScrollView(.vertical) {
                             LazyVStack(spacing: 1) {
@@ -210,9 +218,9 @@ private struct IPodDetailInnerView: View {
                                     )
                                 }
                             }
-                            .padding(.horizontal, 16)
+                            .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .padding(.bottom, bottomInsetHeight)
+                            .themedOverlayScrollbars()
                         }
                     }
                 }
@@ -221,28 +229,33 @@ private struct IPodDetailInnerView: View {
             // Drag & Drop Overlay
             if isDropTargeted && app.activeDevice != nil {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.black.opacity(0.72))
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(AppTheme.iceAccent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-
-                    VStack(spacing: 10) {
-                        Image(systemName: mode == .podcasts ? "waveform.badge.plus" : "arrow.down.doc.fill")
-                            .font(.system(size: 36, weight: .bold))
-                            .foregroundStyle(AppTheme.iceAccent)
-                        Text(mode == .podcasts ? "Drop Episodes to Add as Bookmarked Podcasts" : "Drop Audio Files or Folders to Copy Straight to iPod")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.white)
-                        Text("Supports MP3, M4A, AAC, WAV, and auto-converts FLAC")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(AppTheme.textSecondary)
-                    }
+                    AppTheme.modalScrim
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AppTheme.bgSidebar)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(AppTheme.accent, style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                        )
+                        .frame(maxWidth: 460, maxHeight: 180)
+                        .overlay {
+                            VStack(spacing: 10) {
+                                Image(systemName: mode == .podcasts ? "waveform.badge.plus" : "arrow.down.doc")
+                                    .font(.system(size: 28, weight: .semibold))
+                                    .foregroundStyle(AppTheme.accent)
+                                Text(mode == .podcasts ? "Drop Episodes to Add as Podcasts" : "Drop Audio Files or Folders to Copy to iPod")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Text("Supports MP3, M4A, AAC, WAV, and auto-converts FLAC")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+                            .padding(20)
+                        }
                 }
-                .padding(18)
                 .transition(.opacity)
             }
         }
-        .background(AppTheme.canvas)
+        .background(AppTheme.bgMain)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -281,17 +294,17 @@ private struct IPodDetailInnerView: View {
         let allExpanded = !nodes.isEmpty && nodes.allSatisfy { expandedFolderIDs.contains($0.id) }
 
         return VStack(spacing: 0) {
-            // Clean Playlists Header Bar
             HStack(spacing: 12) {
                 Text("PLAYLISTS (\(nodes.count))")
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
                     .tracking(0.8)
-                    .foregroundStyle(AppTheme.textMuted)
+                    .foregroundStyle(AppTheme.textSecondary)
 
                 Spacer()
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(.easeInOut(duration: 0.14)) {
                         if allExpanded {
                             expandedFolderIDs.removeAll()
                         } else {
@@ -301,18 +314,23 @@ private struct IPodDetailInnerView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: allExpanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .medium))
                         Text(allExpanded ? "Collapse All" : "Expand All")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(AppTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 26)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .background(AppTheme.bgMain)
 
-            Divider().overlay(AppTheme.hairline)
+            Rectangle()
+                .fill(AppTheme.border)
+                .frame(height: 1)
 
             ScrollView(.vertical) {
                 LazyVStack(spacing: 1) {
@@ -323,7 +341,7 @@ private struct IPodDetailInnerView: View {
                                 node: node,
                                 isExpanded: isOpen,
                                 onToggleExpand: {
-                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                    withAnimation(.easeInOut(duration: 0.14)) {
                                         if expandedFolderIDs.contains(node.id) {
                                             expandedFolderIDs.remove(node.id)
                                         } else {
@@ -341,6 +359,21 @@ private struct IPodDetailInnerView: View {
                                         { app.fetchAndSyncSpotifyPlaylist(spPlaylist) }
                                     }
                                 },
+                                onSyncUpstreamName: {
+                                    guard let pid = node.playlistID,
+                                          let spID = node.linkedSpotifyID,
+                                          let newName = node.upstreamChangedSpotifyName else { return nil }
+                                    return {
+                                        app.syncMirroredPlaylistNames([
+                                            PendingPlaylistRenameItem(
+                                                ipodPlaylistID: pid,
+                                                spotifyPlaylistID: spID,
+                                                currentIPodName: node.name,
+                                                upstreamSpotifyName: newName
+                                            )
+                                        ])
+                                    }
+                                }(),
                                 onExportPlaylist: {
                                     app.exportTracksToMac(node.tracks, singlePlaylistName: node.name)
                                 },
@@ -370,12 +403,12 @@ private struct IPodDetailInnerView: View {
                                 if node.tracks.isEmpty {
                                     HStack(spacing: 10) {
                                         Rectangle()
-                                            .fill(Color.white.opacity(0.08))
+                                            .fill(AppTheme.border)
                                             .frame(width: 1, height: 24)
                                             .padding(.leading, 17)
                                         Text("(Empty playlist)")
                                             .font(.system(size: 11.5))
-                                            .foregroundStyle(AppTheme.textMuted)
+                                            .foregroundStyle(AppTheme.textSecondary)
                                             .padding(.leading, 8)
                                         Spacer()
                                     }
@@ -387,9 +420,8 @@ private struct IPodDetailInnerView: View {
                                         ForEach(Array(node.tracks.enumerated()), id: \.offset) { idx, track in
                                             let isNowPlayingTrack = player.currentTrack?.dbid == track.dbid
                                             HStack(spacing: 0) {
-                                                // Thin vertical indent guide connecting songs to their playlist row
                                                 Rectangle()
-                                                    .fill(Color.white.opacity(0.09))
+                                                    .fill(AppTheme.border)
                                                     .frame(width: 1)
                                                     .padding(.leading, 17)
                                                     .padding(.trailing, 8)
@@ -431,60 +463,66 @@ private struct IPodDetailInnerView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .padding(.bottom, bottomInsetHeight)
+                .themedOverlayScrollbars()
             }
         }
     }
 
-    // MARK: - Unplugged Welcome Screen
+    // MARK: - Unplugged State (Flat, Zero Gradients)
 
-    private var unpluggedHeroState: some View {
-        ZStack {
-            RadialGradient(
-                colors: [AppTheme.iceAccent.opacity(0.14), AppTheme.canvas],
-                center: .center,
-                startRadius: 20,
-                endRadius: 460
-            )
-            .ignoresSafeArea()
+    private var unpluggedState: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                if !app.isSyncQueuePanelExpanded {
+                    QueueToggleButton()
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
 
-            VStack(spacing: 22) {
-                IPod4GArtworkView(isConnected: true, isSyncing: false, scale: 1.55)
+            Spacer()
 
-                VStack(spacing: 8) {
+            VStack(spacing: 18) {
+                IPod4GArtworkView(isConnected: true, isSyncing: false, scale: 1.45)
+
+                VStack(spacing: 6) {
                     Text("Plug in an iPod to get started")
-                        .font(.system(size: 24, weight: .bold))
+                        .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(AppTheme.textPrimary)
 
                     Text("Connect over 30-pin USB to play songs, back up to your Mac, or sync from Spotify.")
-                        .font(.system(size: 13.5))
+                        .font(.system(size: 13))
                         .foregroundStyle(AppTheme.textSecondary)
                         .multilineTextAlignment(.center)
-                        .lineSpacing(3)
-                        .frame(maxWidth: 440)
+                        .frame(maxWidth: 420)
                 }
 
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     if app.spotifyUser == nil {
-                        PrimaryEmeraldButton(title: "Connect Spotify While Unplugged", icon: "waveform") {
+                        PrimaryActionButton(title: "Connect Spotify", icon: "waveform") {
                             app.selection = .spotifyConnect
                         }
                     } else if let first = app.spotifyPlaylists.first {
-                        PrimaryEmeraldButton(title: "Browse Your Spotify Playlists", icon: "music.note.list") {
+                        PrimaryActionButton(title: "Browse Spotify Playlists", icon: "music.note.list") {
                             app.selection = .spotifyPlaylist(first.id)
                         }
                     }
                 }
             }
-            .padding(36)
+            .padding(32)
+
+            Spacer()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppTheme.bgMain)
     }
 
-    // MARK: - Connected Header
+    // MARK: - Flat Top Header Pane (Zero Gradients, Zero Wrapping)
 
-    private var ipodHeroHeader: some View {
+    private var ipodTopHeaderPane: some View {
         let device = app.activeDevice
         let titleText: String = {
             switch mode {
@@ -498,234 +536,197 @@ private struct IPodDetailInnerView: View {
             return app.linkedSpotifyID(for: pl) != nil
         }()
 
-        return ZStack(alignment: .bottomLeading) {
-            LinearGradient(
-                colors: [AppTheme.iceAccent.opacity(0.18), AppTheme.canvas],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .frame(height: 192)
+        return VStack(alignment: .leading, spacing: 14) {
+            // Row 1: Identity + Header-Docked Queue Toggle
+            HStack(alignment: .top, spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(AppTheme.bgMain)
+                        .frame(width: 54, height: 54)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(AppTheme.border, lineWidth: 1)
+                        )
 
-            VStack(alignment: .leading, spacing: 15) {
-                HStack(alignment: .center, spacing: 18) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [AppTheme.cardElevated, AppTheme.cardBg],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 92, height: 92)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(AppTheme.specularBorder, lineWidth: 1)
-                            )
-                            .shadow(color: .black.opacity(0.45), radius: 12, y: 5)
+                    Image(systemName: headerSymbol(isLinked: isLinkedSpotifyPL))
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
+                }
 
-                        Image(systemName: headerSymbol(isLinked: isLinkedSpotifyPL))
-                            .font(.system(size: 32, weight: .bold))
-                            .foregroundStyle(isLinkedSpotifyPL ? AppTheme.emeraldSoft : AppTheme.iceAccent)
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            RetroLCDStatusPill(
-                                text: "4TH GEN • READY"
-                            )
-
-                            if currentPlaylist != nil {
-                                Text(isLinkedSpotifyPL ? "MIRRORED SPOTIFY PLAYLIST" : "CUSTOM IPOD PLAYLIST")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .tracking(0.9)
-                                    .foregroundStyle(isLinkedSpotifyPL ? AppTheme.emeraldSoft : AppTheme.iceAccent)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3.5)
-                                    .background(
-                                        Capsule().fill((isLinkedSpotifyPL ? AppTheme.emerald : AppTheme.iceAccent).opacity(0.14))
-                                    )
-                            } else if mode == .podcasts {
-                                Text("REMEMBERS PLAYBACK POSITION • SKIPS IN SHUFFLE")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .tracking(0.8)
-                                    .foregroundStyle(AppTheme.iceAccent)
-                            }
-                        }
-
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
                         Text(titleText)
-                            .font(.system(size: 26, weight: .heavy))
-                            .foregroundStyle(.white)
+                            .font(.system(size: 21, weight: .bold))
+                            .foregroundStyle(AppTheme.textPrimary)
                             .lineLimit(1)
 
-                        HStack(spacing: 6) {
-                            if mode == .allSongs {
-                                Text("\(app.snapshot.userPlaylists.count) playlists")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(AppTheme.textSecondary)
-                                Text("•")
-                                    .foregroundStyle(AppTheme.textMuted)
-                            }
-                            Text("\(baseTracks.count) \(mode == .podcasts ? "episodes" : "songs")")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.textSecondary)
-                            Text("•")
-                                .foregroundStyle(AppTheme.textMuted)
-                            Text(AppTheme.formatBytes(totalBytesInView))
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(AppTheme.textMuted)
+                        FlatStatusTag(text: "4th Gen · Ready", showDot: true)
+
+                        if currentPlaylist != nil {
+                            FlatStatusTag(
+                                text: isLinkedSpotifyPL ? "Mirrored" : "Custom",
+                                accentText: isLinkedSpotifyPL
+                            )
                         }
                     }
 
-                    Spacer()
+                    HStack(spacing: 6) {
+                        if mode == .allSongs {
+                            Text("\(app.snapshot.userPlaylists.count) playlists")
+                                .monospacedDigit()
+                            Text("·")
+                        }
+                        Text("\(baseTracks.count) \(mode == .podcasts ? "episodes" : "songs")")
+                            .monospacedDigit()
+                        Text("·")
+                        Text(AppTheme.formatBytes(totalBytesInView))
+                            .monospacedDigit()
+                        if mode == .podcasts {
+                            Text("·")
+                            Text("Remembers position")
+                        }
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textSecondary)
                 }
 
-                // Action Toolbar
-                HStack(spacing: 9) {
-                    ipodSpotifySyncControl
+                Spacer(minLength: 8)
 
-                    if let firstPlayable = filteredFlatTracks.first {
-                        GlassActionButton(
-                            title: "Play",
-                            icon: "play.fill",
-                            tint: AppTheme.emeraldSoft
-                        ) {
-                            app.playIPodTrack(firstPlayable, in: filteredFlatTracks)
-                        }
-                    }
-
-                    GlassActionButton(
-                        title: mode == .podcasts ? "Add Podcasts…" : "Add Audio…",
-                        icon: "plus",
-                        tint: .white,
-                        isDisabled: app.activeSync != nil
-                    ) {
-                        app.promptAndImportLocalFiles(
-                            asPodcast: mode == .podcasts,
-                            targetPlaylistID: currentPlaylist?.id
-                        )
-                    }
-
-                    if !baseTracks.isEmpty {
-                        let exportTargets = selectedDBIDs.isEmpty
-                            ? baseTracks
-                            : baseTracks.filter { selectedDBIDs.contains($0.dbid) }
-                        let backupTitle: String = {
-                            if let b = app.activeBackup {
-                                return "Backing Up \(min(b.completedCount + 1, b.totalCount))/\(b.totalCount)…"
-                            }
-                            return selectedDBIDs.isEmpty
-                                ? "Back Up to Mac…"
-                                : "Back Up \(exportTargets.count)…"
-                        }()
-                        GlassActionButton(
-                            title: backupTitle,
-                            icon: app.activeBackup != nil ? "arrow.down.doc.fill" : "square.and.arrow.down",
-                            tint: app.activeBackup != nil ? AppTheme.iceAccent : .white,
-                            isDisabled: app.activeBackup != nil
-                        ) {
-                            app.exportTracksToMac(exportTargets, singlePlaylistName: currentPlaylist?.name)
-                        }
-                    }
-
-                    if !selectedDBIDs.isEmpty {
-                        if let pl = currentPlaylist, !isLinkedSpotifyPL {
-                            GlassActionButton(
-                                title: "Remove from Playlist",
-                                icon: "minus.circle",
-                                tint: AppTheme.amberWarn
-                            ) {
-                                let ids = selectedDBIDs
-                                selectedDBIDs.removeAll()
-                                app.removeTracksFromPlaylist(trackDBIDs: ids, playlistID: pl.id)
-                            }
-                        }
-
-                        GlassActionButton(
-                            title: "Delete \(selectedDBIDs.count) on iPod",
-                            icon: "trash",
-                            tint: AppTheme.coralDanger
-                        ) {
-                            confirmDeleteTracks = true
-                        }
-                    } else if let pl = currentPlaylist {
-                        Menu {
-                            Button("Delete Playlist Only (Keep Songs)", role: .destructive) {
-                                app.deletePlaylist(id: pl.id)
-                            }
-                            if !pl.memberDBIDs.isEmpty {
-                                Button("Delete Playlist & \(pl.memberDBIDs.count) Song(s) on iPod…", role: .destructive) {
-                                    app.confirmDeletePlaylistWithSongs = pl
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text("Delete Playlist…")
-                                    .font(.system(size: 12, weight: .semibold))
-                            }
-                            .foregroundStyle(AppTheme.coralDanger)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7.5)
-                            .background(Capsule().fill(AppTheme.coralDanger.opacity(0.12)))
-                            .overlay(Capsule().strokeBorder(AppTheme.coralDanger.opacity(0.32), lineWidth: 0.8))
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
-
-                    Spacer()
-
-                    // Playlists vs All Songs toggle on All Songs
-                    if mode == .allSongs && !app.snapshot.userPlaylists.isEmpty {
-                        HStack(spacing: 2) {
-                            layoutTogglePill(title: "Playlists", icon: "music.note.list", target: .playlistTree)
-                            layoutTogglePill(title: "Songs", icon: "list.bullet", target: .flatList)
-                        }
-                        .padding(3)
-                        .background(Capsule().fill(Color.white.opacity(0.06)))
-                        .overlay(Capsule().strokeBorder(AppTheme.hairline, lineWidth: 0.8))
-                    }
-
-                    HStack(spacing: 7) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(AppTheme.textMuted)
-                        TextField("Search…", text: $searchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(AppTheme.textPrimary)
-                        if !searchText.isEmpty {
-                            Button {
-                                searchText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(AppTheme.textMuted)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6.5)
-                    .frame(width: 195)
-                    .background(Capsule().fill(Color.white.opacity(0.07)))
-                    .overlay(Capsule().strokeBorder(AppTheme.hairline, lineWidth: 0.8))
+                if !app.isSyncQueuePanelExpanded {
+                    QueueToggleButton()
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 14)
-            .padding(.top, 20)
+
+            // Row 2: Flat Action Toolbar (Strictly Single-Line, Zero Wrapping)
+            HStack(spacing: 7) {
+                ipodSpotifySyncControl
+
+                if let firstPlayable = filteredFlatTracks.first {
+                    SecondaryActionButton(
+                        title: "Play",
+                        icon: "play.fill",
+                        iconTint: AppTheme.accent
+                    ) {
+                        app.playIPodTrack(firstPlayable, in: filteredFlatTracks)
+                    }
+                }
+
+                SecondaryActionButton(
+                    title: mode == .podcasts ? "Add Podcast" : "Add",
+                    icon: "plus",
+                    isDisabled: app.activeSync != nil
+                ) {
+                    app.promptAndImportLocalFiles(
+                        asPodcast: mode == .podcasts,
+                        targetPlaylistID: currentPlaylist?.id
+                    )
+                }
+
+                if !baseTracks.isEmpty {
+                    let exportTargets = selectedDBIDs.isEmpty
+                        ? baseTracks
+                        : baseTracks.filter { selectedDBIDs.contains($0.dbid) }
+                    let backupTitle: String = {
+                        if let b = app.activeBackup {
+                            return "Backing Up \(min(b.completedCount + 1, b.totalCount))/\(b.totalCount)"
+                        }
+                        return selectedDBIDs.isEmpty
+                            ? "Backup"
+                            : "Backup (\(exportTargets.count))"
+                    }()
+                    SecondaryActionButton(
+                        title: backupTitle,
+                        icon: "square.and.arrow.down",
+                        isDisabled: app.activeBackup != nil
+                    ) {
+                        app.exportTracksToMac(exportTargets, singlePlaylistName: currentPlaylist?.name)
+                    }
+                }
+
+                if !selectedDBIDs.isEmpty {
+                    if let pl = currentPlaylist, !isLinkedSpotifyPL {
+                        SecondaryActionButton(
+                            title: "Remove",
+                            icon: "minus.circle"
+                        ) {
+                            let ids = selectedDBIDs
+                            selectedDBIDs.removeAll()
+                            app.removeTracksFromPlaylist(trackDBIDs: ids, playlistID: pl.id)
+                        }
+                    }
+
+                    SecondaryActionButton(
+                        title: "Delete (\(selectedDBIDs.count))",
+                        icon: "trash",
+                        tint: AppTheme.danger
+                    ) {
+                        confirmDeleteTracks = true
+                    }
+                } else if let pl = currentPlaylist {
+                    Menu {
+                        Button("Delete Playlist Only (Keep Songs)", role: .destructive) {
+                            app.deletePlaylist(id: pl.id)
+                        }
+                        if !pl.memberDBIDs.isEmpty {
+                            Button("Delete Playlist & \(pl.memberDBIDs.count) Song(s) on iPod…", role: .destructive) {
+                                app.confirmDeletePlaylistWithSongs = pl
+                            }
+                        }
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .tint(AppTheme.danger)
+                    .foregroundStyle(AppTheme.danger)
+                    .fixedSize()
+                    .padding(.horizontal, 10)
+                    .frame(height: 29)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(AppTheme.bgMain)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(AppTheme.border, lineWidth: 1)
+                    )
+                }
+
+                Spacer(minLength: 6)
+
+                // Segmented Playlists / Songs Control (Strict No-Wrap)
+                if mode == .allSongs && !app.snapshot.userPlaylists.isEmpty {
+                    HStack(spacing: 2) {
+                        layoutToggleSegment(title: "Playlists", target: .playlistTree)
+                        layoutToggleSegment(title: "Songs", target: .flatList)
+                    }
+                    .padding(2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(AppTheme.bgMain)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(AppTheme.border, lineWidth: 1)
+                    )
+                    .fixedSize()
+                }
+
+                FlatSearchField(placeholder: "Search…", text: $searchText)
+            }
         }
-        .frame(height: 192)
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 14)
+        .background(AppTheme.bgSidebar)
     }
 
     @ViewBuilder
     private var ipodSpotifySyncControl: some View {
         if app.spotifyUser == nil {
-            PrimaryEmeraldButton(
-                title: "Connect Spotify to Sync",
+            PrimaryActionButton(
+                title: "Connect Spotify",
                 icon: "arrow.triangle.2.circlepath"
             ) {
                 app.selection = .spotifyConnect
@@ -737,13 +738,11 @@ private struct IPodDetailInnerView: View {
             let verb = app.activeSync != nil ? "Queue" : "Sync"
             let label: String = {
                 if let missing {
-                    return missing > 0
-                        ? "\(verb) “\(spPlaylist.name)” (\(missing) missing)"
-                        : "“\(spPlaylist.name)” Up to Date • Re-Sync"
+                    return missing > 0 ? "\(verb) (\(missing) new)" : "Re-Sync"
                 }
-                return "\(verb) “\(spPlaylist.name)” (\(spPlaylist.trackCount) songs)"
+                return verb
             }()
-            PrimaryEmeraldButton(
+            PrimaryActionButton(
                 title: label,
                 icon: "arrow.triangle.2.circlepath"
             ) {
@@ -758,20 +757,16 @@ private struct IPodDetailInnerView: View {
             let topButtonLabel: String = {
                 if linkedPlaylists.count == 1, let only = linkedPlaylists.first {
                     if let missing = app.missingTrackCount(for: only) {
-                        return missing > 0
-                            ? "\(verb) “\(only.name)” (\(missing) missing)"
-                            : "“\(only.name)” Up to Date"
+                        return missing > 0 ? "\(verb) (\(missing) new)" : "Synced"
                     }
-                    return "\(verb) “\(only.name)”…"
+                    return "\(verb) Mirrored"
                 } else if linkedPlaylists.count > 1 {
                     if summary.missingTrackCount > 0 {
-                        return "\(verb) \(linkedPlaylists.count) Mirrored (\(summary.missingTrackCount) missing)"
-                    } else if summary.allLoaded {
-                        return "\(linkedPlaylists.count) Mirrored • Up to Date"
+                        return "\(verb) Mirrored (\(summary.missingTrackCount))"
                     }
-                    return "\(verb) \(linkedPlaylists.count) Mirrored Playlists…"
+                    return "\(verb) Mirrored"
                 }
-                return "\(verb) Spotify Playlist…"
+                return "\(verb) Spotify"
             }()
 
             Menu {
@@ -805,32 +800,21 @@ private struct IPodDetailInnerView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 12, weight: .bold))
-                    Text(topButtonLabel)
-                        .font(.system(size: 12.5, weight: .bold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .bold))
-                }
-                .foregroundStyle(.black)
-                .padding(.horizontal, 15)
-                .padding(.vertical, 8.5)
-                .background(
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [AppTheme.emeraldSoft, AppTheme.emerald],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                )
-                .shadow(color: AppTheme.emerald.opacity(0.32), radius: 10, y: 3)
+                Label(topButtonLabel, systemImage: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 12, weight: .semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
             }
             .menuStyle(.borderlessButton)
+            .tint(AppTheme.accentFg)
+            .foregroundStyle(AppTheme.accentFg)
             .fixedSize()
+            .padding(.horizontal, 12)
+            .frame(height: 29)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(AppTheme.accent)
+            )
         }
     }
 
@@ -848,30 +832,29 @@ private struct IPodDetailInnerView: View {
         return "\(sp.name) — \(sp.trackCount) songs"
     }
 
-    private func layoutTogglePill(title: String, icon: String, target: IPodBrowseLayout) -> some View {
+    private func layoutToggleSegment(title: String, target: IPodBrowseLayout) -> some View {
         let active = layout == target
         return Button {
             layout = target
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-            }
-            .foregroundStyle(active ? .white : AppTheme.textMuted)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4.5)
-            .background(
-                Capsule().fill(active ? Color.white.opacity(0.14) : Color.clear)
-            )
+            Text(title)
+                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
+                .padding(.horizontal, 9)
+                .frame(height: 23)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(active ? AppTheme.bgActive : Color.clear)
+                )
         }
         .buttonStyle(.plain)
     }
 
     private func headerSymbol(isLinked: Bool) -> String {
         switch mode {
-        case .allSongs: return useDirectoryView ? "music.note.list" : "hifispeaker.2.fill"
+        case .allSongs: return useDirectoryView ? "music.note.list" : "hifispeaker.2"
         case .podcasts: return "waveform"
         case .playlist: return isLinked ? "arrow.triangle.2.circlepath" : "music.note.list"
         }
@@ -880,36 +863,36 @@ private struct IPodDetailInnerView: View {
     // MARK: - Empty State
 
     private var emptyLibraryState: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Spacer()
             Image(systemName: mode == .podcasts ? "waveform.circle" : "music.quarternote.3")
-                .font(.system(size: 38))
-                .foregroundStyle(AppTheme.textMuted)
+                .font(.system(size: 32))
+                .foregroundStyle(AppTheme.textSecondary)
 
             Text(mode == .podcasts ? "No Podcasts on This iPod Yet" : "No Songs Here Yet")
-                .font(.system(size: 16, weight: .bold))
+                .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(AppTheme.textPrimary)
 
             Text(
                 mode == .podcasts
-                    ? "Drag & drop ad-free Dateline MP3s onto this window to sync them with 4th-Gen playback bookmarking."
-                    : "Pick a Spotify playlist from the left sidebar to sync, or drag & drop local MP3/M4A/FLAC files right here."
+                    ? "Drag & drop podcast MP3s onto this window to sync them with 4th-Gen playback bookmarking."
+                    : "Pick a Spotify playlist from the sidebar to sync, or drag & drop local MP3/M4A/FLAC files right here."
             )
-            .font(.system(size: 13))
+            .font(.system(size: 12.5))
             .foregroundStyle(AppTheme.textSecondary)
             .multilineTextAlignment(.center)
             .frame(maxWidth: 420)
 
             HStack(spacing: 10) {
-                GlassActionButton(
-                    title: mode == .podcasts ? "Choose Podcast MP3s…" : "Choose Local Audio Files…",
+                SecondaryActionButton(
+                    title: mode == .podcasts ? "Choose Podcasts…" : "Choose Audio Files…",
                     icon: "folder.badge.plus"
                 ) {
                     app.promptAndImportLocalFiles(asPodcast: mode == .podcasts, targetPlaylistID: currentPlaylist?.id)
                 }
 
                 if mode != .podcasts, let firstSP = app.spotifyPlaylists.first {
-                    PrimaryEmeraldButton(title: "Browse Spotify Playlists", icon: "waveform") {
+                    PrimaryActionButton(title: "Browse Spotify", icon: "waveform") {
                         app.selection = .spotifyPlaylist(firstSP.id)
                     }
                 }
@@ -932,32 +915,33 @@ private struct IPodDetailInnerView: View {
                 }
             } label: {
                 Image(systemName: allSelected ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(allSelected ? AppTheme.iceAccent : AppTheme.textMuted)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(allSelected ? AppTheme.accent : AppTheme.textSecondary)
             }
             .buttonStyle(.plain)
-            .frame(width: 24)
+            .frame(width: 22)
 
             Text("#")
-                .frame(width: 32, alignment: .center)
+                .frame(width: 30, alignment: .center)
 
             Text("TITLE")
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Text("ALBUM")
-                .frame(width: 185, alignment: .leading)
+                .frame(width: 175, alignment: .leading)
 
             Text("SIZE")
-                .frame(width: 76, alignment: .trailing)
+                .frame(width: 72, alignment: .trailing)
 
             Image(systemName: "clock")
-                .frame(width: 54, alignment: .trailing)
+                .frame(width: 48, alignment: .trailing)
         }
-        .font(.system(size: 10.5, weight: .bold))
-        .tracking(0.8)
-        .foregroundStyle(AppTheme.textMuted)
-        .padding(.horizontal, 26)
-        .padding(.vertical, 9)
+        .font(.system(size: 10.5, weight: .semibold))
+        .tracking(0.7)
+        .foregroundStyle(AppTheme.textSecondary)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 8)
+        .background(AppTheme.bgMain)
     }
 
     // MARK: - Drop Handler
@@ -1005,6 +989,7 @@ private struct PlaylistTreeRow: View {
     let onToggleExpand: () -> Void
     let onPlayPlaylist: () -> Void
     let onSyncMirroredSpotify: (() -> Void)?
+    let onSyncUpstreamName: (() -> Void)?
     let onExportPlaylist: () -> Void
     let onRenamePlaylist: () -> Void
     let onDeletePlaylistOnly: () -> Void
@@ -1013,17 +998,17 @@ private struct PlaylistTreeRow: View {
     @State private var isHovered = false
 
     private var rowBackground: Color {
-        if isHovered {
-            return Color.white.opacity(isExpanded ? 0.065 : 0.045)
+        if isExpanded {
+            return isHovered ? AppTheme.bgActive : AppTheme.bgHover
         }
-        return isExpanded ? Color.white.opacity(0.038) : Color.clear
+        return isHovered ? AppTheme.bgHover : Color.clear
     }
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(isExpanded ? AppTheme.textPrimary : AppTheme.textMuted)
+                .foregroundStyle(isExpanded ? AppTheme.textPrimary : AppTheme.textSecondary)
                 .frame(width: 14, alignment: .center)
 
             Text(node.name)
@@ -1033,30 +1018,47 @@ private struct PlaylistTreeRow: View {
 
             if node.isLinkedSpotify {
                 Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(AppTheme.emeraldSoft)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
                     .help("Mirrored Spotify Playlist")
 
-                if let missing = node.missingFromSpotifyCount, missing > 0 {
+                if node.isSyncingNow {
+                    FlatStatusTag(text: "Syncing", showDot: true, accentText: true)
+                } else if let missing = node.missingFromSpotifyCount, missing > 0 {
                     Text("\(missing) missing")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(AppTheme.emeraldSoft)
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.accent)
                 }
+
+                if let newName = node.upstreamChangedSpotifyName, let onSyncUpstreamName {
+                    Button(action: onSyncUpstreamName) {
+                        Text("Renamed to “\(newName)” · Sync Name")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(AppTheme.accent)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if node.isSyncingNow {
+                FlatStatusTag(text: "Syncing", showDot: true, accentText: true)
             }
 
             Spacer(minLength: 12)
 
             Text("\(node.tracks.count) song\(node.tracks.count == 1 ? "" : "s")")
                 .font(.system(size: 11.5))
+                .monospacedDigit()
                 .foregroundStyle(AppTheme.textSecondary)
 
             Text("·")
-                .font(.system(size: 11.5, weight: .bold))
-                .foregroundStyle(AppTheme.textMuted)
+                .font(.system(size: 11.5))
+                .foregroundStyle(AppTheme.textSecondary)
 
             Text(AppTheme.formatBytes(node.totalBytes))
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(AppTheme.textMuted)
+                .font(.system(size: 11.5))
+                .monospacedDigit()
+                .foregroundStyle(AppTheme.textSecondary)
                 .frame(width: 72, alignment: .trailing)
         }
         .padding(.horizontal, 10)
@@ -1065,14 +1067,6 @@ private struct PlaylistTreeRow: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(rowBackground)
         )
-        .overlay(alignment: .bottom) {
-            if isExpanded {
-                Rectangle()
-                    .fill(Color.white.opacity(0.07))
-                    .frame(height: 0.5)
-                    .padding(.horizontal, 10)
-            }
-        }
         .contentShape(Rectangle())
         .onTapGesture {
             onToggleExpand()
@@ -1095,6 +1089,9 @@ private struct PlaylistTreeRow: View {
             }
             if !node.isUnsortedBucket {
                 Divider()
+                if let newName = node.upstreamChangedSpotifyName, let onSyncUpstreamName {
+                    Button("Sync Name from Spotify (“\(newName)”)") { onSyncUpstreamName() }
+                }
                 Button("Rename Playlist…") { onRenamePlaylist() }
                 Button("Delete Playlist (Keep Songs)", role: .destructive) { onDeletePlaylistOnly() }
                 if !node.tracks.isEmpty {
@@ -1110,7 +1107,7 @@ private struct PlaylistTreeRow: View {
     }
 }
 
-// MARK: - iPod Track Row With Inline Play Button & Equalizer
+// MARK: - Flat iPod Track Row
 
 private struct IPodTrackRow: View {
     let number: Int
@@ -1133,47 +1130,44 @@ private struct IPodTrackRow: View {
         HStack(spacing: 12) {
             Button(action: onToggleSelect) {
                 Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(isSelected ? AppTheme.iceAccent : (isHovered ? AppTheme.textSecondary : AppTheme.textMuted.opacity(0.65)))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.textSecondary)
             }
             .buttonStyle(.plain)
-            .frame(width: 24)
+            .frame(width: 22)
 
             Button(action: onPlayTrack) {
                 ZStack {
                     if isHovered {
                         Circle()
-                            .fill(isNowPlaying ? AppTheme.emerald : Color.white.opacity(0.14))
-                            .frame(width: 26, height: 26)
+                            .fill(isNowPlaying ? AppTheme.accent : AppTheme.bgActive)
+                            .frame(width: 24, height: 24)
                         Image(systemName: isAudioPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 10.5, weight: .black))
-                            .foregroundStyle(isNowPlaying ? .black : .white)
-                            .offset(x: isAudioPlaying ? 0 : 0.8)
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(isNowPlaying ? AppTheme.accentFg : AppTheme.textPrimary)
+                            .offset(x: isAudioPlaying ? 0 : 0.7)
                     } else if isNowPlaying {
                         AnimatedNowPlayingBars(
                             isPlaying: isAudioPlaying,
-                            color: track.isPodcast ? AppTheme.iceAccent : AppTheme.emeraldSoft
+                            color: AppTheme.accent
                         )
                     } else {
                         Text("\(number)")
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundStyle(AppTheme.textMuted)
+                            .font(.system(size: 11.5))
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textSecondary)
                     }
                 }
-                .frame(width: 32, height: 26)
+                .frame(width: 30, height: 24)
             }
             .buttonStyle(.plain)
             .help(isAudioPlaying ? "Pause" : "Play \(track.title ?? "Track")")
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     Text(track.title ?? "Untitled")
-                        .font(.system(size: 13, weight: isNowPlaying ? .bold : .semibold))
-                        .foregroundStyle(
-                            isNowPlaying
-                                ? (track.isPodcast ? AppTheme.iceAccent : AppTheme.emeraldSoft)
-                                : AppTheme.textPrimary
-                        )
+                        .font(.system(size: 13, weight: isNowPlaying ? .bold : .medium))
+                        .foregroundStyle(isNowPlaying ? AppTheme.accent : AppTheme.textPrimary)
                         .lineLimit(1)
 
                     if track.isPodcast {
@@ -1188,9 +1182,10 @@ private struct IPodTrackRow: View {
                         .lineLimit(1)
 
                     if track.bookmarkTimeMs > 0 {
-                        Text("• Resumes at \(AppTheme.formatDuration(ms: Int(track.bookmarkTimeMs)))")
+                        Text("· Resumes at \(AppTheme.formatDuration(ms: Int(track.bookmarkTimeMs)))")
                             .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(AppTheme.iceAccent)
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.accent)
                     }
                 }
             }
@@ -1200,26 +1195,28 @@ private struct IPodTrackRow: View {
                 .font(.system(size: 12))
                 .foregroundStyle(AppTheme.textSecondary)
                 .lineLimit(1)
-                .frame(width: 185, alignment: .leading)
+                .frame(width: 175, alignment: .leading)
 
             Text(AppTheme.formatBytes(Int64(track.fileSize)))
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(AppTheme.textMuted)
-                .frame(width: 76, alignment: .trailing)
+                .font(.system(size: 11.5))
+                .monospacedDigit()
+                .foregroundStyle(AppTheme.textSecondary)
+                .frame(width: 72, alignment: .trailing)
 
             Text(AppTheme.formatDuration(ms: Int(track.durationMs)))
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(isNowPlaying ? AppTheme.emeraldSoft : AppTheme.textMuted)
-                .frame(width: 54, alignment: .trailing)
+                .font(.system(size: 11.5))
+                .monospacedDigit()
+                .foregroundStyle(isNowPlaying ? AppTheme.accent : AppTheme.textSecondary)
+                .frame(width: 48, alignment: .trailing)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6.5)
+        .padding(.vertical, 6)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(
-                    isNowPlaying
-                        ? (track.isPodcast ? AppTheme.iceAccent : AppTheme.emerald).opacity(0.13)
-                        : (isSelected ? AppTheme.iceAccent.opacity(0.12) : (isHovered ? Color.white.opacity(0.045) : Color.clear))
+                    isNowPlaying || isSelected
+                        ? AppTheme.bgActive
+                        : (isHovered ? AppTheme.bgHover : Color.clear)
                 )
         )
         .contentShape(Rectangle())

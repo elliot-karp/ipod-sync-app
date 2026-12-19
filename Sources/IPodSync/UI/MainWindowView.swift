@@ -5,10 +5,8 @@ import SpotifyAudioKit
 struct MainWindowView: View {
     @EnvironmentObject var app: AppCoordinator
     @ObservedObject private var player: AudioPlayerManager
-    @State private var playlistNameDraft: String = ""
 
     init() {
-        // Temporary dummy until environmentObject is injected; see inner body wrapper
         self._player = ObservedObject(wrappedValue: AudioPlayerManager())
     }
 
@@ -22,68 +20,34 @@ private struct MainWindowInnerView: View {
     @ObservedObject var player: AudioPlayerManager
 
     var body: some View {
-        HStack(spacing: 0) {
-            SidebarView()
+        Group {
+            if app.shouldShowOnboardingLanding {
+                ZStack(alignment: .bottomTrailing) {
+                    OnboardingLandingView()
 
-            Rectangle()
-                .fill(AppTheme.hairline)
-                .frame(width: 1)
-
-            ZStack(alignment: .bottom) {
-                detailContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                VStack(spacing: 10) {
-                    if let backup = app.activeBackup {
-                        BackupProgressDrawerView(state: backup)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    if let sync = app.activeSync, !app.isSyncQueuePanelExpanded {
-                        SyncDrawerView(state: sync)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    if let currentTrack = player.currentTrack {
-                        NowPlayingBarView(player: player, track: currentTrack)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 14)
-            }
-            .overlay(alignment: .topTrailing) {
-                if !app.isSyncQueuePanelExpanded {
-                    collapsedQueueTogglePill
-                        .padding(.top, 14)
+                    if let toast = app.toast {
+                        ToastBannerView(toast: toast) {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                app.toast = nil
+                            }
+                        }
                         .padding(.trailing, 16)
+                        .padding(.bottom, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
-            }
-            .overlay(alignment: .top) {
-                if let toast = app.toast {
-                    ToastBannerView(toast: toast)
-                        .padding(.top, 14)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-            }
-
-            if app.isSyncQueuePanelExpanded {
-                Rectangle()
-                    .fill(AppTheme.hairline)
-                    .frame(width: 1)
-
-                SyncQueueSidebarView()
-                    .transition(.move(edge: .trailing))
+            } else {
+                workspaceShell
             }
         }
         .overlay {
             if app.isSettingsPresented {
                 SettingsOverlayModal(updater: app.updater)
-                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                    .transition(.opacity)
             }
         }
-        .background(AppTheme.canvas)
-        .preferredColorScheme(.dark)
+        .background(AppTheme.bgMain)
+        .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $app.showNewPlaylistSheet) {
             playlistEditorSheet(
                 title: "New Custom iPod Playlist",
@@ -133,42 +97,89 @@ private struct MainWindowInnerView: View {
     }
 
     @ViewBuilder
-    private var collapsedQueueTogglePill: some View {
-        Button {
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
-                app.isSyncQueuePanelExpanded = true
-            }
-        } label: {
-            HStack(spacing: 6) {
-                if app.activeSync != nil {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: "sidebar.trailing")
-                        .font(.system(size: 11.5, weight: .semibold))
+    private var workspaceShell: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                SidebarView()
+
+                Rectangle()
+                    .fill(AppTheme.border)
+                    .frame(width: 1)
+
+                VStack(spacing: 0) {
+                    if let prompt = app.pendingMirroredSyncPrompt {
+                        MirroredSyncPromptBanner(
+                            prompt: prompt,
+                            onSyncNow: { app.acceptPendingMirroredSyncPrompt() },
+                            onDismiss: { app.dismissPendingMirroredSyncPrompt() }
+                        )
+                        Rectangle()
+                            .fill(AppTheme.border)
+                            .frame(height: 1)
+                    }
+
+                    if !app.pendingPlaylistRenames.isEmpty {
+                        PlaylistRenamePromptBanner(
+                            items: app.pendingPlaylistRenames,
+                            onSyncNames: { app.syncMirroredPlaylistNames() },
+                            onDismiss: { app.dismissPendingPlaylistRenames() }
+                        )
+                        Rectangle()
+                            .fill(AppTheme.border)
+                            .frame(height: 1)
+                    }
+
+                    ZStack(alignment: .bottomTrailing) {
+                        detailContent
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if let toast = app.toast {
+                            ToastBannerView(toast: toast) {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    app.toast = nil
+                                }
+                            }
+                            .padding(.trailing, 14)
+                            .padding(.bottom, 12)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
+
+                    if let backup = app.activeBackup {
+                        Rectangle()
+                            .fill(AppTheme.border)
+                            .frame(height: 1)
+                        BackupProgressDrawerView(state: backup)
+                    }
+
+                    if let sync = app.activeSync, !app.isSyncQueuePanelExpanded {
+                        Rectangle()
+                            .fill(AppTheme.border)
+                            .frame(height: 1)
+                        SyncDrawerView(state: sync)
+                    }
                 }
-                if let sync = app.activeSync {
-                    Text("Queue \(min(sync.completedCount + 1, sync.totalCount))/\(sync.totalCount)")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                } else {
-                    Text(app.syncQueueTracks.isEmpty ? "Queue" : "Queue (\(app.syncQueueTracks.count))")
-                        .font(.system(size: 11.5, weight: .semibold))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if app.isSyncQueuePanelExpanded {
+                    Rectangle()
+                        .fill(AppTheme.border)
+                        .frame(width: 1)
+
+                    SyncQueueSidebarView()
                 }
             }
-            .foregroundStyle(app.activeSync != nil ? AppTheme.emeraldSoft : AppTheme.textSecondary)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(AppTheme.cardElevated.opacity(0.94)))
-            .overlay(
-                Capsule()
-                    .strokeBorder(
-                        app.activeSync != nil ? AppTheme.emerald.opacity(0.42) : AppTheme.hairline,
-                        lineWidth: 0.8
-                    )
-            )
-            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // Docked bottom player bar anchored flush to the bottom edge
+            if let currentTrack = player.currentTrack {
+                Rectangle()
+                    .fill(AppTheme.border)
+                    .frame(height: 1)
+
+                NowPlayingBarView(player: player, track: currentTrack)
+            }
         }
-        .buttonStyle(.plain)
-        .help("Show Sync Queue Sidebar")
     }
 
     @ViewBuilder
@@ -213,6 +224,102 @@ private struct MainWindowInnerView: View {
                 onCommit(name)
             }
         )
+        .preferredColorScheme(app.themePreference.preferredColorScheme)
+    }
+}
+
+private struct MirroredSyncPromptBanner: View {
+    let prompt: PendingMirroredSyncPrompt
+    let onSyncNow: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AppTheme.accent)
+
+            HStack(spacing: 5) {
+                let count = prompt.totalUniqueMissingSongs
+                Text("\(count) new song\(count == 1 ? "" : "s") in \(prompt.playlistListSummary)")
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            PrimaryActionButton(
+                title: "Sync Now",
+                icon: "arrow.down.to.line"
+            ) {
+                onSyncNow()
+            }
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(AppTheme.bgSidebar)
+    }
+}
+
+private struct PlaylistRenamePromptBanner: View {
+    let items: [PendingPlaylistRenameItem]
+    let onSyncNames: () -> Void
+    let onDismiss: () -> Void
+
+    private var messageText: String {
+        if items.count == 1, let first = items.first {
+            return "Spotify playlist “\(first.currentIPodName)” was renamed to “\(first.upstreamSpotifyName)”."
+        }
+        let pairs = items.prefix(2).map { "“\($0.currentIPodName)” → “\($0.upstreamSpotifyName)”" }
+        let suffix = items.count > 2 ? " +\(items.count - 2) more" : ""
+        return "\(items.count) mirrored playlists renamed on Spotify: \(pairs.joined(separator: ", "))\(suffix)"
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pencil.line")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AppTheme.accent)
+
+            Text(messageText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppTheme.textPrimary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            SecondaryActionButton(
+                title: items.count == 1 ? "Sync Name" : "Sync Names",
+                icon: "arrow.triangle.2.circlepath"
+            ) {
+                onSyncNames()
+            }
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Keep current iPod playlist name")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(AppTheme.bgSidebar)
     }
 }
 
@@ -241,9 +348,9 @@ private struct PlaylistPromptModal: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             Text(title)
-                .font(.system(size: 17, weight: .bold))
+                .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(AppTheme.textPrimary)
 
             Text(subtitle)
@@ -252,7 +359,19 @@ private struct PlaylistPromptModal: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             TextField("Playlist name", text: $text)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(AppTheme.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(AppTheme.bgMain)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(AppTheme.border, lineWidth: 1)
+                )
                 .onSubmit {
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty { onCommit(trimmed) }
@@ -260,8 +379,8 @@ private struct PlaylistPromptModal: View {
 
             HStack {
                 Spacer()
-                GlassActionButton(title: "Cancel", action: onCancel)
-                PrimaryEmeraldButton(
+                SecondaryActionButton(title: "Cancel", action: onCancel)
+                PrimaryActionButton(
                     title: confirmTitle,
                     isDisabled: text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ) {
@@ -269,9 +388,8 @@ private struct PlaylistPromptModal: View {
                 }
             }
         }
-        .padding(22)
+        .padding(20)
         .frame(width: 390)
-        .background(AppTheme.cardBg)
-        .preferredColorScheme(.dark)
+        .background(AppTheme.bgSidebar)
     }
 }

@@ -3,19 +3,14 @@ import AppKit
 import IPodCore
 import SpotifyAudioKit
 
-/// Clean Herdr-style centered Settings modal (`⌘,` / `Esc` / click outside to close).
+/// Flat centered Settings modal (`⌘,` / `Esc` / click outside to close) synced to Light / Dark / Auto theme.
 struct SettingsOverlayModal: View {
     @EnvironmentObject var app: AppCoordinator
     @ObservedObject var updater: AppUpdateManager
 
-    private let modalBg = Color(red: 0.118, green: 0.122, blue: 0.141)     // #1E1F24
-    private let leftRailBg = Color(red: 0.098, green: 0.102, blue: 0.118)  // #191A1E
-    private let groupCardBg = Color(red: 0.141, green: 0.145, blue: 0.169) // #24252B
-    private let borderHairline = Color.white.opacity(0.08)
-
     var body: some View {
         ZStack {
-            Color.black.opacity(0.54)
+            AppTheme.modalScrim
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -26,19 +21,18 @@ struct SettingsOverlayModal: View {
                 leftNavigationRail
 
                 Rectangle()
-                    .fill(borderHairline)
+                    .fill(AppTheme.border)
                     .frame(width: 1)
 
                 rightPaneContent
             }
             .frame(width: 660, height: 430)
-            .background(modalBg)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(AppTheme.bgMain)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.11), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(AppTheme.border, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.65), radius: 36, y: 16)
             .background(
                 Button("") {
                     app.closeSettings()
@@ -57,13 +51,13 @@ struct SettingsOverlayModal: View {
     private var leftNavigationRail: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Settings")
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 18)
-                .padding(.top, 20)
-                .padding(.bottom, 14)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(AppTheme.textPrimary)
+                .padding(.horizontal, 16)
+                .padding(.top, 18)
+                .padding(.bottom, 12)
 
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 ForEach(SettingsTab.allCases) { tab in
                     SettingsRailTabRow(
                         tab: tab,
@@ -74,19 +68,20 @@ struct SettingsOverlayModal: View {
                     }
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
 
             Spacer()
 
             Text("v\(updater.currentAppVersion)")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(AppTheme.textMuted)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 16)
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(AppTheme.textSecondary)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
         }
         .frame(width: 164)
         .frame(maxHeight: .infinity)
-        .background(leftRailBg)
+        .background(AppTheme.bgSidebar)
     }
 
     private var hasPendingUpdate: Bool {
@@ -102,7 +97,7 @@ struct SettingsOverlayModal: View {
             HStack {
                 Text(app.selectedSettingsTab.rawValue)
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.textPrimary)
 
                 Spacer()
 
@@ -110,20 +105,33 @@ struct SettingsOverlayModal: View {
                     app.closeSettings()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(AppTheme.textSecondary)
                         .frame(width: 24, height: 24)
-                        .background(Circle().fill(Color.white.opacity(0.06)))
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(AppTheme.bgSidebar)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(AppTheme.border, lineWidth: 1)
+                        )
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 18)
-            .padding(.bottom, 14)
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
+            Rectangle()
+                .fill(AppTheme.border)
+                .frame(height: 1)
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 14) {
                     switch app.selectedSettingsTab {
+                    case .appearance:
+                        appearanceTabBody
                     case .ipod:
                         ipodTabBody
                     case .spotify:
@@ -134,11 +142,133 @@ struct SettingsOverlayModal: View {
                         storageTabBody
                     }
                 }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 22)
+                .padding(20)
+                .themedOverlayScrollbars()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(AppTheme.bgMain)
+    }
+
+    // MARK: - Tab 0: Appearance
+
+    @ViewBuilder
+    private var appearanceTabBody: some View {
+        groupedBox {
+            settingRow(
+                title: "Theme",
+                subtitle: "Follows macOS appearance on Auto"
+            ) {
+                ThemeSegmentedControl(selection: $app.themePreference)
+                    .frame(width: 196)
+            }
+        }
+
+        // Visual palette preview cards
+        HStack(spacing: 12) {
+            themePreviewCard(
+                title: "Sepia / Parchment",
+                subtitle: "Light Mode",
+                pref: .light,
+                bg: Color(red: 0.976, green: 0.949, blue: 0.863),
+                sidebar: Color(red: 0.937, green: 0.902, blue: 0.784),
+                border: Color(red: 0.839, green: 0.788, blue: 0.639),
+                ink: Color(red: 0.169, green: 0.145, blue: 0.114),
+                accent: Color(red: 0.604, green: 0.290, blue: 0.110)
+            )
+
+            themePreviewCard(
+                title: "All Black OLED",
+                subtitle: "Dark Mode",
+                pref: .dark,
+                bg: Color.black,
+                sidebar: Color(red: 0.039, green: 0.039, blue: 0.039),
+                border: Color(red: 0.122, green: 0.122, blue: 0.133),
+                ink: Color(red: 0.929, green: 0.929, blue: 0.929),
+                accent: Color.white
+            )
+        }
+    }
+
+    private func themePreviewCard(
+        title: String,
+        subtitle: String,
+        pref: ThemePreference,
+        bg: Color,
+        sidebar: Color,
+        border: Color,
+        ink: Color,
+        accent: Color
+    ) -> some View {
+        let isSelected = app.themePreference == pref
+        return Button {
+            app.themePreference = pref
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                // Mini wireframe preview
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.65)).frame(width: 28, height: 4)
+                        RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.28)).frame(width: 34, height: 3)
+                        RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.28)).frame(width: 24, height: 3)
+                        Spacer()
+                    }
+                    .padding(7)
+                    .frame(width: 52, alignment: .leading)
+                    .background(sidebar)
+
+                    Rectangle().fill(border).frame(width: 1)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.8)).frame(width: 48, height: 5)
+                            Spacer()
+                            RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: 22, height: 8)
+                        }
+                        Rectangle().fill(border).frame(height: 1)
+                        RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.22)).frame(height: 4)
+                        RoundedRectangle(cornerRadius: 2).fill(ink.opacity(0.16)).frame(width: 80, height: 4)
+                        Spacer()
+                    }
+                    .padding(7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(bg)
+                }
+                .frame(height: 68)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(border, lineWidth: 1)
+                )
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Text(subtitle)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    Spacer()
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                }
+            }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(AppTheme.bgSidebar)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(isSelected ? AppTheme.accent : AppTheme.border, lineWidth: isSelected ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Tab 1: iPod
@@ -155,14 +285,15 @@ struct SettingsOverlayModal: View {
                     title: dev.displayName,
                     subtitle: [dev.generation.displayName, dev.modelNumberString].compactMap { $0 }.joined(separator: " · ")
                 ) {
-                    statusTag("Connected", tint: AppTheme.emeraldSoft)
+                    FlatStatusTag(text: "Connected", showDot: true, accentText: true)
                 }
 
                 rowDivider
 
                 settingRow(title: "iPod OS", subtitle: nil) {
                     Text(firmware)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
                         .foregroundStyle(AppTheme.textPrimary)
                 }
 
@@ -220,7 +351,7 @@ struct SettingsOverlayModal: View {
                 settingRow(title: "Email", subtitle: nil) {
                     Text(user.email ?? "Re-login to show")
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(user.email != nil ? AppTheme.textPrimary : AppTheme.textMuted)
+                        .foregroundStyle(user.email != nil ? AppTheme.textPrimary : AppTheme.textSecondary)
                         .textSelection(.enabled)
                 }
 
@@ -245,7 +376,7 @@ struct SettingsOverlayModal: View {
             settingRow(title: "Spotify App ID", subtitle: nil) {
                 Text(activeClientID.isEmpty ? "None" : activeClientID)
                     .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(AppTheme.textMuted)
+                    .foregroundStyle(AppTheme.textSecondary)
                     .textSelection(.enabled)
                     .lineLimit(1)
             }
@@ -257,7 +388,6 @@ struct SettingsOverlayModal: View {
     @ViewBuilder
     private var updatesTabBody: some View {
         groupedBox {
-            // App Update Row (Check -> Install)
             settingRow(
                 title: "iPod Sync",
                 subtitle: appUpdateSubtitle
@@ -282,7 +412,6 @@ struct SettingsOverlayModal: View {
 
             rowDivider
 
-            // YouTube Engine Row (Check first -> only show Update if newer exists!)
             settingRow(
                 title: "YouTube Engine",
                 subtitle: ytDlpSubtitle
@@ -312,7 +441,7 @@ struct SettingsOverlayModal: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .tint(AppTheme.emerald)
+                    .tint(AppTheme.accent)
             }
 
             rowDivider
@@ -322,7 +451,7 @@ struct SettingsOverlayModal: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .tint(AppTheme.emerald)
+                    .tint(AppTheme.accent)
             }
         }
     }
@@ -387,20 +516,19 @@ struct SettingsOverlayModal: View {
             content()
         }
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(groupCardBg)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AppTheme.bgSidebar)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(borderHairline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(AppTheme.border, lineWidth: 1)
         )
     }
 
     private var rowDivider: some View {
         Rectangle()
-            .fill(borderHairline)
+            .fill(AppTheme.border)
             .frame(height: 1)
-            .padding(.horizontal, 14)
     }
 
     private func settingRow<Trailing: View>(
@@ -412,12 +540,12 @@ struct SettingsOverlayModal: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.system(size: 11))
-                        .foregroundStyle(AppTheme.textMuted)
+                        .foregroundStyle(AppTheme.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
@@ -427,7 +555,7 @@ struct SettingsOverlayModal: View {
             trailing()
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10.5)
+        .padding(.vertical, 10)
     }
 
     private func pathRow(
@@ -441,18 +569,6 @@ struct SettingsOverlayModal: View {
         }
     }
 
-    private func statusTag(_ text: String, tint: Color) -> some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(tint.opacity(0.14))
-            )
-    }
-
     private func compactButton(
         _ title: String,
         accent: Bool = false,
@@ -462,23 +578,21 @@ struct SettingsOverlayModal: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(
-                    accent ? .black : (destructive ? AppTheme.coralDanger : AppTheme.textPrimary)
+                    accent ? AppTheme.accentFg : (destructive ? AppTheme.danger : AppTheme.textPrimary)
                 )
-                .padding(.horizontal, 11)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            accent
-                                ? AppTheme.emeraldSoft
-                                : (destructive ? AppTheme.coralDanger.opacity(0.13) : Color.white.opacity(0.07))
-                        )
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(accent ? AppTheme.accent : AppTheme.bgMain)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .strokeBorder(
-                            accent ? .clear : (destructive ? AppTheme.coralDanger.opacity(0.32) : borderHairline),
+                            accent ? .clear : (destructive ? AppTheme.danger.opacity(0.6) : AppTheme.border),
                             lineWidth: 1
                         )
                 )
@@ -497,32 +611,33 @@ private struct SettingsRailTabRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 Image(systemName: tab.symbolName)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isSelected ? AppTheme.iceAccent : AppTheme.textMuted)
+                    .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.textSecondary)
                     .frame(width: 16)
 
                 Text(tab.rawValue)
                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? .white : AppTheme.textSecondary)
+                    .foregroundStyle(isSelected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                    .lineLimit(1)
 
                 Spacer()
 
                 if hasUpdateDot {
                     Circle()
-                        .fill(AppTheme.emerald)
+                        .fill(AppTheme.accent)
                         .frame(width: 6, height: 6)
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 30)
+            .frame(height: 29)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(
                         isSelected
-                            ? Color.white.opacity(0.09)
-                            : (isHovered ? Color.white.opacity(0.04) : Color.clear)
+                            ? AppTheme.bgActive
+                            : (isHovered ? AppTheme.bgHover : Color.clear)
                     )
             )
             .contentShape(Rectangle())

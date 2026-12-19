@@ -257,36 +257,24 @@ public actor SpotifyClient {
         for playlist: SpotifyPlaylist,
         onProgress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> [SpotifyTrack] {
-        var nextURL: URL? = {
-            if playlist.isLikedSongs || playlist.id == SpotifyPlaylist.likedSongsID {
-                var comps = URLComponents(
-                    url: Self.apiBaseURL.appendingPathComponent("me/tracks"),
-                    resolvingAgainstBaseURL: false
-                )!
-                comps.queryItems = [
-                    URLQueryItem(name: "limit", value: "50"),
-                    URLQueryItem(name: "offset", value: "0")
-                ]
-                return comps.url
-            } else {
-                let encodedID = playlist.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? playlist.id
-                let base = Self.apiBaseURL
-                    .appendingPathComponent("playlists")
-                    .appendingPathComponent(encodedID)
-                    .appendingPathComponent("tracks")
-                var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)!
-                comps.queryItems = [
-                    URLQueryItem(name: "limit", value: "100"),
-                    URLQueryItem(name: "offset", value: "0")
-                ]
-                return comps.url
-            }
-        }()
+        let batch = try await fetchTrackBatch(for: playlist, nextPageURL: nil, maxTracksToLoad: .max, onProgress: onProgress)
+        return batch.tracks
+    }
 
+    /// Fetches up to `maxTracksToLoad` tracks starting from `nextPageURL` (or offset 0 when `nil`),
+    /// returning the loaded chunk, the updated `totalCount`, and the cursor URL for the next page (if more remain).
+    /// This powers instant 100-track initial rendering and infinite scroll on large 5,000+ song libraries!
+    public func fetchTrackBatch(
+        for playlist: SpotifyPlaylist,
+        nextPageURL: URL? = nil,
+        maxTracksToLoad: Int = 100,
+        onProgress: (@Sendable (Int, Int) -> Void)? = nil
+    ) async throws -> (tracks: [SpotifyTrack], totalCount: Int, nextPageURL: URL?) {
+        var cursorURL: URL? = nextPageURL ?? initialTracksPageURL(for: playlist)
         var tracks: [SpotifyTrack] = []
         var reportedTotal = max(0, playlist.trackCount)
 
-        while let pageURL = nextURL {
+        while let pageURL = cursorURL, tracks.count < maxTracksToLoad {
             try Task.checkCancellation()
             let data = try await authorizedGET(url: pageURL)
             let page: SpotifyAPIParser.Page<SpotifyTrack>
@@ -299,10 +287,36 @@ public actor SpotifyClient {
             reportedTotal = max(page.total, tracks.count + page.items.count)
             tracks.append(contentsOf: page.items)
             onProgress?(tracks.count, reportedTotal)
-            nextURL = page.nextURL
+            cursorURL = page.nextURL
         }
 
-        return tracks
+        return (tracks, reportedTotal, cursorURL)
+    }
+
+    private func initialTracksPageURL(for playlist: SpotifyPlaylist) -> URL? {
+        if playlist.isLikedSongs || playlist.id == SpotifyPlaylist.likedSongsID {
+            var comps = URLComponents(
+                url: Self.apiBaseURL.appendingPathComponent("me/tracks"),
+                resolvingAgainstBaseURL: false
+            )!
+            comps.queryItems = [
+                URLQueryItem(name: "limit", value: "50"),
+                URLQueryItem(name: "offset", value: "0")
+            ]
+            return comps.url
+        } else {
+            let encodedID = playlist.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? playlist.id
+            let base = Self.apiBaseURL
+                .appendingPathComponent("playlists")
+                .appendingPathComponent(encodedID)
+                .appendingPathComponent("tracks")
+            var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+            comps.queryItems = [
+                URLQueryItem(name: "limit", value: "100"),
+                URLQueryItem(name: "offset", value: "0")
+            ]
+            return comps.url
+        }
     }
 
     // MARK: - Internal Authorized HTTP & Token Refresh

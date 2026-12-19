@@ -329,10 +329,21 @@ final class IPodCoreTests: XCTestCase {
         XCTAssertEqual(linkedPL1.memberDBIDs, [id1, id2, id3])
 
         // Re-sync linked Spotify playlist with id2 removed, id4 added, and reordered: [id4, id3, id1]
+        // Default `overwriteExistingName: false` preserves the existing iPod playlist name until user accepts upstream rename
         _ = try store.syncSpotifyPlaylist(
             spotifyPlaylistID: "spotify:playlist:999",
             name: "Sister Vibes 2026",
             orderedTrackDBIDs: [id4, id3, id1]
+        )
+        let beforeNameSync = try IPodLibraryStore(device: device, backupRootURL: backupRootURL).load()
+        XCTAssertEqual(beforeNameSync.userPlaylists.first(where: { $0.id == linkedID })?.name, "Sister Vibes")
+
+        // When user clicks "Sync Name" (`overwriteExistingName: true` or `updatePlaylist`), the upstream name is applied
+        _ = try store.syncSpotifyPlaylist(
+            spotifyPlaylistID: "spotify:playlist:999",
+            name: "Sister Vibes 2026",
+            orderedTrackDBIDs: [id4, id3, id1],
+            overwriteExistingName: true
         )
 
         // Reload fresh from binary iTunesDB on disk

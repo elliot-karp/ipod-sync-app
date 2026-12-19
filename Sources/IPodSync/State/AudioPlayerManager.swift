@@ -37,6 +37,13 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    func setSnapshotPlayback(track: IPodTrack?, isPlaying: Bool = true, currentTime: Double = 74, duration: Double = 218) {
+        self.currentTrack = track
+        self.isPlaying = track != nil && isPlaying
+        self.currentTime = currentTime
+        self.duration = duration
+    }
+
     func isCurrent(_ track: IPodTrack) -> Bool {
         currentTrack?.dbid == track.dbid
     }

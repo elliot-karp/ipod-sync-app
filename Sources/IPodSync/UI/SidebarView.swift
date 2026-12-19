@@ -4,126 +4,139 @@ import SpotifyAudioKit
 
 struct SidebarView: View {
     @EnvironmentObject var app: AppCoordinator
+    @State private var isIPodSectionExpanded: Bool = true
+    @State private var isSpotifySectionExpanded: Bool = true
     @State private var isIPodPlaylistsExpanded: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
-            // Leave room for macOS window traffic lights
+            // Room for macOS window traffic lights
             Spacer().frame(height: 36)
 
-            // 1. Tactile 4th-Gen iPod Hardware Card
+            // 1. Flat 4th-Gen iPod Hardware Card
             hardwareCard
                 .padding(.horizontal, 12)
-                .padding(.bottom, 14)
+                .padding(.bottom, 12)
 
-            Divider().overlay(AppTheme.hairline)
+            Rectangle()
+                .fill(AppTheme.border)
+                .frame(height: 1)
 
-            // 2. Unified Navigation Sections
+            // 2. Navigation Sections
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     ipodSection
                     spotifySection
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 14)
+                .padding(.vertical, 12)
             }
+
+            Rectangle()
+                .fill(AppTheme.border)
+                .frame(height: 1)
+
+            // 3. Docked Sidebar Footer: 3-way Theme Toggle + Settings
+            sidebarFooter
         }
-        .frame(width: 256)
-        .background(AppTheme.sidebarBg)
+        .frame(width: 244)
+        .background(AppTheme.bgSidebar)
     }
 
-    // MARK: - Live 4th Gen Hardware Card
+    // MARK: - Compact Hardware Card
 
     private var hardwareCard: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: 10) {
             if let device = app.activeDevice {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     IPod4GArtworkView(
                         isConnected: true,
                         isSyncing: app.activeSync != nil,
-                        scale: 0.86
+                        scale: 0.78
                     )
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 2.5) {
                         HStack(spacing: 5) {
                             Circle()
-                                .fill(AppTheme.emerald)
-                                .frame(width: 6.5, height: 6.5)
-                                .shadow(color: AppTheme.emerald.opacity(0.7), radius: 4)
+                                .fill(AppTheme.accent)
+                                .frame(width: 6, height: 6)
                             Text(device.displayName)
-                                .font(.system(size: 13.5, weight: .bold))
+                                .font(.system(size: 12.5, weight: .bold))
                                 .foregroundStyle(AppTheme.textPrimary)
                                 .lineLimit(1)
                         }
 
-                        Text(device.generation.displayName)
+                        Text(shortGenerationLabel(device.generation))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(AppTheme.textSecondary)
                             .lineLimit(1)
 
-                        Text("\(app.snapshot.musicTracks.count) songs" + (app.snapshot.podcastTracks.isEmpty ? "" : " • \(app.snapshot.podcastTracks.count) pod"))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(AppTheme.textMuted)
+                        Text(deviceCountsLabel)
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
                     }
-
-                    Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     Button {
                         app.ejectActiveIPod()
                     } label: {
                         Image(systemName: "eject.fill")
-                            .font(.system(size: 10.5, weight: .bold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(AppTheme.textSecondary)
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Color.white.opacity(0.07)))
-                            .overlay(Circle().strokeBorder(AppTheme.hairline, lineWidth: 0.8))
+                            .frame(width: 24, height: 24)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(AppTheme.bgSidebar)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(AppTheme.border, lineWidth: 1)
+                            )
                     }
                     .buttonStyle(.plain)
                     .help("Safe Eject \(device.displayName)")
                 }
 
-                // Animated Storage Meter
+                // Flat Storage Bar
                 let total = max(1, device.totalBytes)
                 let used = min(total, max(0, device.usedBytes))
                 let fraction = Double(used) / Double(total)
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 4) {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(Color.white.opacity(0.08))
-                            Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [AppTheme.iceAccent, AppTheme.emerald],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
-                                .frame(width: max(6, geo.size.width * fraction))
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(AppTheme.bgHover)
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(AppTheme.accent)
+                                .frame(width: max(4, geo.size.width * fraction))
                         }
                     }
-                    .frame(height: 5)
+                    .frame(height: 4)
 
                     HStack {
                         Text("\(AppTheme.formatBytes(device.freeBytes)) free")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .monospacedDigit()
                             .foregroundStyle(AppTheme.textSecondary)
                         Spacer()
                         Text(AppTheme.formatBytes(device.totalBytes))
                             .font(.system(size: 10.5))
-                            .foregroundStyle(AppTheme.textMuted)
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textSecondary)
                     }
                 }
             } else {
-                HStack(spacing: 12) {
-                    IPod4GArtworkView(isConnected: false, isSyncing: false, scale: 0.82)
+                HStack(spacing: 10) {
+                    IPod4GArtworkView(isConnected: false, isSyncing: false, scale: 0.78)
 
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("No iPod Connected")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(AppTheme.textPrimary)
-                        Text("Plug in an iPod to get started")
+                        Text("Plug in over USB to start")
                             .font(.system(size: 11))
                             .foregroundStyle(AppTheme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -132,130 +145,196 @@ struct SidebarView: View {
                 }
             }
         }
-        .padding(12)
+        .padding(10)
         .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(AppTheme.cardBg)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AppTheme.bgMain)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(AppTheme.specularBorder, lineWidth: 0.9)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(AppTheme.border, lineWidth: 1)
         )
+    }
+
+    private var deviceCountsLabel: String {
+        let songs = app.snapshot.musicTracks.count
+        let pods = app.snapshot.podcastTracks.count
+        if pods == 0 {
+            return "\(songs) song\(songs == 1 ? "" : "s")"
+        }
+        return "\(songs) songs · \(pods) podcasts"
+    }
+
+    private func shortGenerationLabel(_ gen: IPodGeneration) -> String {
+        switch gen {
+        case .first: return "iPod 1st Gen"
+        case .second: return "iPod 2nd Gen"
+        case .third: return "iPod 3rd Gen"
+        case .fourth: return "iPod 4th Gen"
+        case .photo: return "iPod Photo"
+        case .mini1: return "iPod mini 1st Gen"
+        case .mini2: return "iPod mini 2nd Gen"
+        case .video1, .video2: return "iPod Video"
+        case .classic1, .classic2, .classic3: return "iPod Classic"
+        default: return gen.displayName
+        }
     }
 
     // MARK: - On Your iPod Section
 
     private var ipodSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("ON YOUR IPOD")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .tracking(1.0)
-                    .foregroundStyle(AppTheme.textMuted)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isIPodSectionExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .rotationEffect(.degrees(isIPodSectionExpanded ? 90 : 0))
+                            .frame(width: 10)
+                        Text("ON YOUR IPOD")
+                            .font(.system(size: 10, weight: .semibold))
+                            .tracking(0.9)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isIPodSectionExpanded ? "Collapse On Your iPod" : "Expand On Your iPod")
+
                 Spacer()
+
                 if app.activeDevice != nil {
                     Button {
                         app.showNewPlaylistSheet = true
                     } label: {
                         Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(AppTheme.textSecondary)
                             .frame(width: 20, height: 20)
-                            .background(Circle().fill(Color.white.opacity(0.06)))
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(AppTheme.bgHover)
+                            )
                     }
                     .buttonStyle(.plain)
                     .help("New Custom Playlist on iPod")
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 3)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 4)
 
-            SidebarNavRow(
-                icon: "music.note",
-                iconColor: AppTheme.iceAccent,
-                title: "All Songs",
-                badge: app.activeDevice != nil ? "\(app.snapshot.musicTracks.count)" : nil,
-                isSelected: app.selection == .ipodAllSongs
-            ) {
-                app.selection = .ipodAllSongs
-            }
-
-            SidebarNavRow(
-                icon: "waveform",
-                iconColor: AppTheme.iceAccent,
-                title: "Podcasts",
-                badge: app.snapshot.podcastTracks.isEmpty ? nil : "\(app.snapshot.podcastTracks.count)",
-                isSelected: app.selection == .ipodPodcasts
-            ) {
-                app.selection = .ipodPodcasts
-            }
-
-            if !app.snapshot.userPlaylists.isEmpty {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        isIPodPlaylistsExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: isIPodPlaylistsExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(AppTheme.textSecondary)
-                            .frame(width: 12)
-                        Image(systemName: "music.note.list")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AppTheme.iceAccent)
-                        Text("Playlists")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(AppTheme.textPrimary.opacity(0.88))
-                        Spacer()
-                        Text("\(app.snapshot.userPlaylists.count)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(AppTheme.textMuted)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .contentShape(Rectangle())
+            SmoothCollapsible(isExpanded: isIPodSectionExpanded) {
+                SidebarNavRow(
+                    icon: "music.note",
+                    title: "All Songs",
+                    badge: app.activeDevice != nil ? "\(app.snapshot.musicTracks.count)" : nil,
+                    isSelected: app.selection == .ipodAllSongs
+                ) {
+                    app.selection = .ipodAllSongs
                 }
-                .buttonStyle(.plain)
 
-                if isIPodPlaylistsExpanded {
-                    VStack(spacing: 2) {
-                        ForEach(app.snapshot.userPlaylists) { pl in
-                            let isLinked = app.linkedSpotifyID(for: pl) != nil
-                            SidebarNavRow(
-                                icon: isLinked ? "arrow.triangle.2.circlepath" : "music.note.list",
-                                iconColor: isLinked ? AppTheme.emerald : AppTheme.textSecondary,
-                                title: pl.name,
-                                badge: "\(pl.memberDBIDs.count)",
-                                isSelected: app.selection == .ipodPlaylist(pl.id)
-                            ) {
-                                app.selection = .ipodPlaylist(pl.id)
-                            }
-                            .padding(.leading, 14)
-                            .contextMenu {
-                                Button("Play Playlist") {
-                                    let byID = Dictionary(uniqueKeysWithValues: app.snapshot.tracks.map { ($0.dbid, $0) })
-                                    let tracks = pl.memberDBIDs.compactMap { byID[$0] }
-                                    if let first = tracks.first {
-                                        app.playIPodTrack(first, in: tracks)
+                SidebarNavRow(
+                    icon: "waveform",
+                    title: "Podcasts",
+                    badge: app.snapshot.podcastTracks.isEmpty ? nil : "\(app.snapshot.podcastTracks.count)",
+                    isSelected: app.selection == .ipodPodcasts
+                ) {
+                    app.selection = .ipodPodcasts
+                }
+
+                if !app.snapshot.userPlaylists.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isIPodPlaylistsExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .rotationEffect(.degrees(isIPodPlaylistsExpanded ? 90 : 0))
+                                .frame(width: 12)
+                            Image(systemName: "music.note.list")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(AppTheme.textSecondary)
+                            Text("Playlists")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Spacer()
+                            Text("\(app.snapshot.userPlaylists.count)")
+                                .font(.system(size: 11))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    SmoothCollapsible(isExpanded: isIPodPlaylistsExpanded) {
+                        let activeIPodIDs = app.activelySyncingIPodPlaylistIDs
+                        let orderedIPodPlaylists = app.snapshot.userPlaylists.filter { activeIPodIDs.contains($0.id) }
+                            + app.snapshot.userPlaylists.filter { !activeIPodIDs.contains($0.id) }
+
+                        VStack(spacing: 1) {
+                            ForEach(orderedIPodPlaylists) { pl in
+                                let isLinked = app.linkedSpotifyID(for: pl) != nil
+                                let isSyncingNow = activeIPodIDs.contains(pl.id)
+                                let upstreamNewName = app.upstreamChangedSpotifyName(for: pl)
+                                SidebarNavRow(
+                                    icon: isLinked ? "arrow.triangle.2.circlepath" : "music.note.list",
+                                    iconAccent: isLinked || isSyncingNow,
+                                    title: pl.name,
+                                    badge: isSyncingNow ? "SYNCING" : "\(pl.memberDBIDs.count)",
+                                    badgeAccent: isSyncingNow,
+                                    isSelected: app.selection == .ipodPlaylist(pl.id)
+                                ) {
+                                    app.selection = .ipodPlaylist(pl.id)
+                                }
+                                .padding(.leading, 14)
+                                .contextMenu {
+                                    Button("Play Playlist") {
+                                        let byID = Dictionary(uniqueKeysWithValues: app.snapshot.tracks.map { ($0.dbid, $0) })
+                                        let tracks = pl.memberDBIDs.compactMap { byID[$0] }
+                                        if let first = tracks.first {
+                                            app.playIPodTrack(first, in: tracks)
+                                        }
                                     }
-                                }
-                                Divider()
-                                Button("Rename Playlist…") {
-                                    app.renamePlaylistTarget = pl
-                                }
-                                Button("Back Up Playlist Songs to Mac…") {
-                                    let byID = Dictionary(uniqueKeysWithValues: app.snapshot.tracks.map { ($0.dbid, $0) })
-                                    let tracks = pl.memberDBIDs.compactMap { byID[$0] }
-                                    app.exportTracksToMac(tracks, singlePlaylistName: pl.name)
-                                }
-                                Divider()
-                                Button("Delete Playlist (Keep Songs)", role: .destructive) {
-                                    app.deletePlaylist(id: pl.id)
-                                }
-                                if !pl.memberDBIDs.isEmpty {
-                                    Button("Delete Playlist & Songs on iPod…", role: .destructive) {
-                                        app.confirmDeletePlaylistWithSongs = pl
+                                    Divider()
+                                    if let upstreamNewName, let spID = app.linkedSpotifyID(for: pl) {
+                                        Button("Sync Name from Spotify (“\(upstreamNewName)”)") {
+                                            app.syncMirroredPlaylistNames([
+                                                PendingPlaylistRenameItem(
+                                                    ipodPlaylistID: pl.id,
+                                                    spotifyPlaylistID: spID,
+                                                    currentIPodName: pl.name,
+                                                    upstreamSpotifyName: upstreamNewName
+                                                )
+                                            ])
+                                        }
+                                    }
+                                    Button("Rename Playlist…") {
+                                        app.renamePlaylistTarget = pl
+                                    }
+                                    Button("Back Up Playlist Songs to Mac…") {
+                                        let byID = Dictionary(uniqueKeysWithValues: app.snapshot.tracks.map { ($0.dbid, $0) })
+                                        let tracks = pl.memberDBIDs.compactMap { byID[$0] }
+                                        app.exportTracksToMac(tracks, singlePlaylistName: pl.name)
+                                    }
+                                    Divider()
+                                    Button("Delete Playlist (Keep Songs)", role: .destructive) {
+                                        app.deletePlaylist(id: pl.id)
+                                    }
+                                    if !pl.memberDBIDs.isEmpty {
+                                        Button("Delete Playlist & Songs on iPod…", role: .destructive) {
+                                            app.confirmDeletePlaylistWithSongs = pl
+                                        }
                                     }
                                 }
                             }
@@ -269,15 +348,28 @@ struct SidebarView: View {
     // MARK: - Spotify Section
 
     private var spotifySection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(AppTheme.emerald)
-                    .frame(width: 6, height: 6)
-                Text("YOUR SPOTIFY")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .tracking(1.0)
-                    .foregroundStyle(AppTheme.textMuted)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isSpotifySectionExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .rotationEffect(.degrees(isSpotifySectionExpanded ? 90 : 0))
+                            .frame(width: 10)
+                        Text("YOUR SPOTIFY")
+                            .font(.system(size: 10, weight: .semibold))
+                            .tracking(0.9)
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isSpotifySectionExpanded ? "Collapse Your Spotify" : "Expand Your Spotify")
 
                 Spacer()
 
@@ -292,56 +384,128 @@ struct SidebarView: View {
                             app.disconnectSpotify()
                         }
                     } label: {
-                        HStack(spacing: 4) {
-                            Text(user.displayName)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(AppTheme.textSecondary)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(AppTheme.textMuted)
-                        }
+                        Text(user.displayName)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .lineLimit(1)
                     }
                     .menuStyle(.borderlessButton)
+                    .tint(AppTheme.textSecondary)
                     .fixedSize()
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 3)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 4)
 
-            if app.spotifyUser == nil {
-                SidebarNavRow(
-                    icon: "person.badge.key.fill",
-                    iconColor: AppTheme.emerald,
-                    title: "Connect Spotify",
-                    badge: nil,
-                    isSelected: app.selection == .spotifyConnect
-                ) {
-                    app.selection = .spotifyConnect
-                }
-            } else {
-                ForEach(app.spotifyPlaylists) { playlist in
-                    SidebarSpotifyPlaylistRow(
-                        playlist: playlist,
-                        isLinkedToIPod: app.isSpotifyPlaylistLinked(playlist),
-                        isSelected: app.selection == .spotifyPlaylist(playlist.id)
+            SmoothCollapsible(isExpanded: isSpotifySectionExpanded) {
+                if app.spotifyUser == nil {
+                    SidebarNavRow(
+                        icon: "person.badge.key",
+                        iconAccent: true,
+                        title: "Connect Spotify",
+                        badge: nil,
+                        isSelected: app.selection == .spotifyConnect
                     ) {
-                        app.selection = .spotifyPlaylist(playlist.id)
-                        app.loadTracksIfNeeded(for: playlist)
+                        app.selection = .spotifyConnect
+                    }
+                } else {
+                    let activeSpIDs = app.activelySyncingSpotifyPlaylistIDs
+                    let orderedSpotifyPlaylists = app.spotifyPlaylists.filter { activeSpIDs.contains($0.id) }
+                        + app.spotifyPlaylists.filter { !activeSpIDs.contains($0.id) }
+
+                    ForEach(orderedSpotifyPlaylists) { playlist in
+                        SidebarSpotifyPlaylistRow(
+                            playlist: playlist,
+                            isLinkedToIPod: app.isSpotifyPlaylistLinked(playlist),
+                            isSyncingNow: activeSpIDs.contains(playlist.id),
+                            isSelected: app.selection == .spotifyPlaylist(playlist.id)
+                        ) {
+                            app.selection = .spotifyPlaylist(playlist.id)
+                            app.loadTracksIfNeeded(for: playlist)
+                        }
                     }
                 }
             }
         }
     }
+
+    // MARK: - Sidebar Footer (Theme Switcher + Settings)
+
+    private var sidebarFooter: some View {
+        HStack(spacing: 8) {
+            ThemeSegmentedControl(selection: $app.themePreference)
+
+            Button {
+                if app.isSettingsPresented {
+                    app.closeSettings()
+                } else {
+                    app.openSettings(tab: .appearance)
+                }
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(AppTheme.bgMain)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(AppTheme.border, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Settings (⌘,)")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+    }
 }
 
-// MARK: - Sidebar Row Components
+// MARK: - Smooth Accordion Container
+
+private struct SmoothCollapsible<Content: View>: View {
+    let isExpanded: Bool
+    @ViewBuilder let content: () -> Content
+
+    @State private var measuredHeight: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        measuredHeight = geo.size.height
+                    }
+                    .onChange(of: geo.size.height) { _, newHeight in
+                        measuredHeight = newHeight
+                    }
+            }
+        )
+        .frame(
+            height: isExpanded ? (measuredHeight > 0 ? measuredHeight : nil) : 0,
+            alignment: .top
+        )
+        .opacity(isExpanded ? 1 : 0)
+        .clipped()
+        .allowsHitTesting(isExpanded)
+    }
+}
+
+// MARK: - Flat Sidebar Row Components
 
 private struct SidebarNavRow: View {
     let icon: String
-    let iconColor: Color
+    var iconAccent: Bool = false
     let title: String
     let badge: String?
+    var badgeAccent: Bool = false
     let isSelected: Bool
     let action: () -> Void
 
@@ -349,35 +513,37 @@ private struct SidebarNavRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 Image(systemName: icon)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(isSelected ? .white : iconColor)
-                    .frame(width: 18)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isSelected || iconAccent ? AppTheme.accent : AppTheme.textSecondary)
+                    .frame(width: 16)
 
                 Text(title)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? .white : AppTheme.textPrimary.opacity(0.86))
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
 
                 if let badge {
                     Text(badge)
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(isSelected ? .white.opacity(0.85) : AppTheme.textMuted)
+                        .font(.system(size: badgeAccent ? 9.5 : 11, weight: badgeAccent ? .semibold : .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(badgeAccent ? AppTheme.accent : AppTheme.textSecondary)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(
                         isSelected
-                            ? Color.white.opacity(0.12)
-                            : (isHovered ? Color.white.opacity(0.05) : Color.clear)
+                            ? AppTheme.bgActive
+                            : (isHovered ? AppTheme.bgHover : Color.clear)
                     )
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
@@ -387,6 +553,7 @@ private struct SidebarNavRow: View {
 private struct SidebarSpotifyPlaylistRow: View {
     let playlist: SpotifyPlaylist
     let isLinkedToIPod: Bool
+    var isSyncingNow: Bool = false
     let isSelected: Bool
     let action: () -> Void
 
@@ -394,47 +561,51 @@ private struct SidebarSpotifyPlaylistRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 CoverThumbnail(
                     url: playlist.imageURL,
                     titleSeed: playlist.name,
                     isLikedSongs: playlist.isLikedSongs,
-                    size: 26,
-                    cornerRadius: 5
+                    size: 24,
+                    cornerRadius: 4
                 )
 
                 Text(playlist.name)
-                    .font(.system(size: 12.8, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? .white : AppTheme.textPrimary.opacity(0.86))
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(AppTheme.textPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
 
-                if isLinkedToIPod {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(AppTheme.emerald)
-                        .help("Synced with iPod")
-                }
+                if isSyncingNow {
+                    Text("SYNCING")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(AppTheme.accent)
+                } else {
+                    if isLinkedToIPod {
+                        Circle()
+                            .fill(AppTheme.accent)
+                            .frame(width: 5.5, height: 5.5)
+                            .help("Synced with iPod")
+                    }
 
-                Text("\(playlist.trackCount)")
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(AppTheme.textMuted)
+                    Text("\(playlist.trackCount)")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5.5)
+            .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(
                         isSelected
-                            ? AppTheme.emerald.opacity(0.18)
-                            : (isHovered ? Color.white.opacity(0.05) : Color.clear)
+                            ? AppTheme.bgActive
+                            : (isHovered ? AppTheme.bgHover : Color.clear)
                     )
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(isSelected ? AppTheme.emerald.opacity(0.35) : .clear, lineWidth: 0.8)
-            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }

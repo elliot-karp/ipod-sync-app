@@ -1,200 +1,238 @@
 import SwiftUI
+import AppKit
 
-// MARK: - Vector 4th-Gen Click-Wheel iPod Illustration
+// MARK: - Slim Auto-Hiding Overlay Scrollbars (Zero Legacy White Gutter)
+
+private final class ThemedOverlayScroller: NSScroller {
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
+
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
+        // Never paint the bright white/gray legacy track background
+    }
+
+    override func drawKnob() {
+        let insetRect = rect(for: .knob).insetBy(dx: 3.5, dy: 2)
+        guard insetRect.width > 1, insetRect.height > 4 else { return }
+
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let knobColor: NSColor = isDark
+            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.24)
+            : NSColor(srgbRed: 0.431, green: 0.388, blue: 0.322, alpha: 0.34)
+
+        let path = NSBezierPath(
+            roundedRect: insetRect,
+            xRadius: insetRect.width / 2,
+            yRadius: insetRect.width / 2
+        )
+        knobColor.setFill()
+        path.fill()
+    }
+}
+
+private struct OverlayScrollbarEnforcer: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            applyToEnclosingScrollView(from: view)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            applyToEnclosingScrollView(from: nsView)
+        }
+    }
+
+    private func applyToEnclosingScrollView(from view: NSView) {
+        var cursor: NSView? = view
+        while let current = cursor {
+            if let sv = current as? NSScrollView {
+                configure(sv)
+                return
+            }
+            cursor = current.superview
+        }
+    }
+
+    private func configure(_ sv: NSScrollView) {
+        sv.drawsBackground = false
+        if sv.scrollerStyle != .overlay {
+            sv.scrollerStyle = .overlay
+        }
+        if !(sv.verticalScroller is ThemedOverlayScroller) {
+            let scroller = ThemedOverlayScroller()
+            scroller.scrollerStyle = .overlay
+            sv.verticalScroller = scroller
+        }
+        sv.autohidesScrollers = true
+    }
+}
+
+extension View {
+    /// Forces slim, theme-matched overlay scrollbars that auto-hide when not scrolling
+    /// (eliminating the opaque white macOS legacy scrollbar gutter when a mouse is attached).
+    func themedOverlayScrollbars() -> some View {
+        self.background(OverlayScrollbarEnforcer())
+    }
+}
+
+// MARK: - Flat Vector 4th-Gen Click-Wheel iPod Illustration
 
 struct IPod4GArtworkView: View {
     var isConnected: Bool = true
     var isSyncing: Bool = false
     var scale: CGFloat = 1.0
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var pulse = false
 
+    private var shellFill: Color {
+        if !isConnected { return AppTheme.bgHover }
+        return colorScheme == .dark ? Color(white: 0.14) : Color(red: 0.992, green: 0.976, blue: 0.925)
+    }
+
+    private var wheelFill: Color {
+        if !isConnected { return AppTheme.bgActive }
+        return colorScheme == .dark ? Color(white: 0.22) : Color(red: 0.878, green: 0.835, blue: 0.722)
+    }
+
+    private var screenFill: Color {
+        if !isConnected { return AppTheme.bgSidebar }
+        return colorScheme == .dark ? Color(white: 0.06) : Color(red: 0.914, green: 0.878, blue: 0.765)
+    }
+
     var body: some View {
-        let w: CGFloat = 44 * scale
-        let h: CGFloat = 72 * scale
-        let corner: CGFloat = 8 * scale
+        let w: CGFloat = 42 * scale
+        let h: CGFloat = 68 * scale
+        let corner: CGFloat = 7 * scale
 
         ZStack {
-            // Subtle ambient glow when connected/syncing
-            if isConnected {
-                RoundedRectangle(cornerRadius: corner + 4, style: .continuous)
-                    .fill(isSyncing ? AppTheme.emerald.opacity(0.28) : AppTheme.iceAccent.opacity(0.18))
-                    .frame(width: w + 6, height: h + 6)
-                    .blur(radius: 8 * scale)
-            }
-
-            // Glossy acrylic white 4th-Gen shell
             RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: isConnected
-                            ? [Color(white: 0.98), Color(white: 0.89)]
-                            : [Color(white: 0.30), Color(white: 0.22)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(shellFill)
                 .frame(width: w, height: h)
                 .overlay(
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .strokeBorder(Color.white.opacity(isConnected ? 0.85 : 0.18), lineWidth: 1)
+                        .strokeBorder(AppTheme.border, lineWidth: 1)
                 )
-                .shadow(color: .black.opacity(0.45), radius: 6 * scale, y: 3 * scale)
 
             VStack(spacing: 6 * scale) {
-                // 4th Gen Monochrome Backlit LCD Screen
+                // Monochrome LCD screen
                 ZStack {
-                    RoundedRectangle(cornerRadius: 3.2 * scale, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: isConnected
-                                    ? [AppTheme.lcdBacklightTop, AppTheme.lcdBacklightBottom]
-                                    : [Color(white: 0.16), Color(white: 0.13)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
+                    RoundedRectangle(cornerRadius: 2.5 * scale, style: .continuous)
+                        .fill(screenFill)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 3.2 * scale, style: .continuous)
-                                .strokeBorder(Color.black.opacity(0.42), lineWidth: 0.8 * scale)
+                            RoundedRectangle(cornerRadius: 2.5 * scale, style: .continuous)
+                                .strokeBorder(AppTheme.border, lineWidth: 0.8 * scale)
                         )
 
                     if isConnected {
                         VStack(spacing: 1.5 * scale) {
                             HStack {
-                                RoundedRectangle(cornerRadius: 1)
-                                    .fill(AppTheme.lcdInk.opacity(0.65))
-                                    .frame(width: 11 * scale, height: 1.6 * scale)
-                                Spacer()
                                 RoundedRectangle(cornerRadius: 0.8)
-                                    .stroke(AppTheme.lcdInk.opacity(0.75), lineWidth: 0.7 * scale)
-                                    .frame(width: 5.5 * scale, height: 2.6 * scale)
+                                    .fill(AppTheme.textSecondary)
+                                    .frame(width: 10 * scale, height: 1.5 * scale)
+                                Spacer()
+                                RoundedRectangle(cornerRadius: 0.6)
+                                    .stroke(AppTheme.textSecondary, lineWidth: 0.7 * scale)
+                                    .frame(width: 5 * scale, height: 2.5 * scale)
                             }
-                            .padding(.horizontal, 2.8 * scale)
+                            .padding(.horizontal, 2.5 * scale)
 
                             Rectangle()
-                                .fill(AppTheme.lcdInk.opacity(0.25))
+                                .fill(AppTheme.border)
                                 .frame(height: 0.6 * scale)
 
                             Spacer(minLength: 0)
 
                             if isSyncing {
-                                Image(systemName: "nosign")
-                                    .font(.system(size: 8.5 * scale, weight: .bold))
-                                    .foregroundStyle(AppTheme.lcdInk)
-                                    .opacity(pulse ? 0.35 : 0.92)
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 8 * scale, weight: .bold))
+                                    .foregroundStyle(AppTheme.accent)
+                                    .opacity(pulse ? 0.35 : 1.0)
                             } else {
                                 Image(systemName: "music.note")
-                                    .font(.system(size: 8 * scale, weight: .bold))
-                                    .foregroundStyle(AppTheme.lcdInk.opacity(0.85))
+                                    .font(.system(size: 7.5 * scale, weight: .bold))
+                                    .foregroundStyle(AppTheme.accent)
                             }
 
                             Spacer(minLength: 0)
                         }
-                        .padding(.vertical, 2.2 * scale)
+                        .padding(.vertical, 2 * scale)
                     }
                 }
-                .frame(width: 33 * scale, height: 24 * scale)
+                .frame(width: 31 * scale, height: 22 * scale)
 
-                // Iconic Grey Click Wheel + White Center Select Button
+                // Flat Click Wheel
                 ZStack {
                     Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: isConnected
-                                    ? [Color(white: 0.79), Color(white: 0.72)]
-                                    : [Color(white: 0.23), Color(white: 0.19)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(width: 26 * scale, height: 26 * scale)
+                        .fill(wheelFill)
+                        .frame(width: 24 * scale, height: 24 * scale)
                         .overlay(
                             Circle()
-                                .strokeBorder(Color.black.opacity(0.16), lineWidth: 0.6 * scale)
+                                .strokeBorder(AppTheme.border, lineWidth: 0.8 * scale)
                         )
-
-                    // Tiny wheel glyphs (MENU / << / >> / >||)
-                    VStack {
-                        Capsule()
-                            .fill(Color.white.opacity(isConnected ? 0.9 : 0.3))
-                            .frame(width: 6 * scale, height: 1.2 * scale)
-                        Spacer()
-                        Capsule()
-                            .fill(Color.white.opacity(isConnected ? 0.9 : 0.3))
-                            .frame(width: 4 * scale, height: 1.2 * scale)
-                    }
-                    .padding(.vertical, 2.6 * scale)
-                    .frame(height: 26 * scale)
 
                     Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: isConnected
-                                    ? [Color(white: 0.97), Color(white: 0.90)]
-                                    : [Color(white: 0.28), Color(white: 0.24)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(width: 9.5 * scale, height: 9.5 * scale)
+                        .fill(shellFill)
+                        .frame(width: 9 * scale, height: 9 * scale)
                         .overlay(
-                            Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5 * scale)
+                            Circle()
+                                .strokeBorder(AppTheme.border, lineWidth: 0.7 * scale)
                         )
                 }
             }
         }
         .onAppear {
-            withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
-                pulse = true
+            if isSyncing {
+                withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
             }
         }
     }
 }
 
-// MARK: - 2004 Backlit Monochrome LCD Pill
+// MARK: - Flat Monochrome / Sepia Status Tag
 
-struct RetroLCDStatusPill: View {
+struct FlatStatusTag: View {
     let text: String
+    var showDot: Bool = false
+    var accentText: Bool = false
     var blinkingWarning: Bool = false
 
     @State private var blink = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             if blinkingWarning {
-                Image(systemName: "nosign")
-                    .font(.system(size: 10, weight: .black))
-                    .foregroundStyle(AppTheme.lcdInk)
-                    .opacity(blink ? 0.25 : 1.0)
-            } else {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(AppTheme.accent)
+                    .opacity(blink ? 0.35 : 1.0)
+            } else if showDot {
                 Circle()
-                    .fill(AppTheme.lcdInk)
+                    .fill(AppTheme.accent)
                     .frame(width: 5, height: 5)
             }
 
             Text(text.uppercased())
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .tracking(0.6)
-                .foregroundStyle(AppTheme.lcdInk)
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .tracking(0.5)
+                .foregroundStyle(accentText ? AppTheme.accent : AppTheme.textSecondary)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4.5)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
         .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [AppTheme.lcdBacklightTop, AppTheme.lcdBacklightBottom],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(AppTheme.bgMain)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(Color.black.opacity(0.45), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(AppTheme.border, lineWidth: 1)
         )
-        .shadow(color: AppTheme.iceAccent.opacity(0.22), radius: 6)
         .onAppear {
             if blinkingWarning {
                 withAnimation(.easeInOut(duration: 0.65).repeatForever(autoreverses: true)) {
@@ -205,9 +243,9 @@ struct RetroLCDStatusPill: View {
     }
 }
 
-// MARK: - Boutique Action Buttons
+// MARK: - Flat Action Buttons (Zero Wrapping, Zero Shadows, Zero Gradients)
 
-struct PrimaryEmeraldButton: View {
+struct PrimaryActionButton: View {
     let title: String
     var icon: String? = nil
     var isDisabled: Bool = false
@@ -218,46 +256,29 @@ struct PrimaryEmeraldButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 if isLoading {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(.black)
+                        .tint(AppTheme.accentFg)
                 } else if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 12.5, weight: .bold))
+                        .font(.system(size: 11, weight: .semibold))
                 }
 
                 Text(title)
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
             }
-            .foregroundStyle(Color.black.opacity(0.92))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8.5)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(AppTheme.accentFg)
+            .padding(.horizontal, 12)
+            .frame(height: 29)
             .background(
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: isHovered && !isDisabled
-                                ? [AppTheme.emeraldSoft, AppTheme.emerald]
-                                : [AppTheme.emerald, AppTheme.emerald.opacity(0.88)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(AppTheme.accent.opacity(isHovered && !isDisabled ? 0.88 : 1.0))
             )
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
-            )
-            .shadow(
-                color: isDisabled ? .clear : AppTheme.emerald.opacity(isHovered ? 0.42 : 0.24),
-                radius: isHovered ? 12 : 7,
-                y: 2
-            )
-            .scaleEffect(isHovered && !isDisabled ? 1.015 : 1.0)
-            .opacity(isDisabled ? 0.42 : 1.0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovered)
+            .opacity(isDisabled ? 0.38 : 1.0)
         }
         .buttonStyle(.plain)
         .disabled(isDisabled || isLoading)
@@ -265,9 +286,10 @@ struct PrimaryEmeraldButton: View {
     }
 }
 
-struct GlassActionButton: View {
+struct SecondaryActionButton: View {
     let title: String
     var icon: String? = nil
+    var iconTint: Color? = nil
     var tint: Color = AppTheme.textPrimary
     var isDisabled: Bool = false
     let action: () -> Void
@@ -276,27 +298,29 @@ struct GlassActionButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(iconTint ?? tint)
                 }
                 Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
             }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 12.5)
-            .padding(.vertical, 7)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 10)
+            .frame(height: 29)
             .background(
-                Capsule()
-                    .fill(Color.white.opacity(isHovered && !isDisabled ? 0.11 : 0.065))
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered && !isDisabled ? AppTheme.bgHover : AppTheme.bgMain)
             )
             .overlay(
-                Capsule()
-                    .strokeBorder(Color.white.opacity(isHovered ? 0.18 : 0.10), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(AppTheme.border, lineWidth: 1)
             )
-            .opacity(isDisabled ? 0.4 : 1.0)
-            .animation(.easeOut(duration: 0.15), value: isHovered)
+            .opacity(isDisabled ? 0.42 : 1.0)
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
@@ -304,24 +328,165 @@ struct GlassActionButton: View {
     }
 }
 
-// MARK: - Status Pills
+// MARK: - Queue Toggle Button (Header-Docked)
+
+struct QueueToggleButton: View {
+    @EnvironmentObject var app: AppCoordinator
+    @State private var isHovered = false
+
+    var body: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                app.isSyncQueuePanelExpanded = true
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if app.activeSync != nil {
+                    Circle()
+                        .fill(AppTheme.accent)
+                        .frame(width: 6, height: 6)
+                } else {
+                    Image(systemName: "sidebar.trailing")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                if let sync = app.activeSync {
+                    Text("Queue \(min(sync.completedCount + 1, sync.totalCount))/\(sync.totalCount)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                } else {
+                    Text(app.syncQueueTracks.isEmpty ? "Queue" : "Queue (\(app.syncQueueTracks.count))")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(app.activeSync != nil ? AppTheme.accent : AppTheme.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(height: 27)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered ? AppTheme.bgHover : AppTheme.bgMain)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(app.activeSync != nil ? AppTheme.accent.opacity(0.6) : AppTheme.border, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Show Sync Queue Sidebar")
+    }
+}
+
+// MARK: - Flat Search Field
+
+struct FlatSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppTheme.textSecondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(AppTheme.textPrimary)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(minWidth: 120, idealWidth: 168, maxWidth: 200, minHeight: 29, maxHeight: 29)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(AppTheme.bgMain)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(AppTheme.border, lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - 3-Way Theme Toggle (Light / Dark / Auto)
+
+struct ThemeSegmentedControl: View {
+    @Binding var selection: ThemePreference
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(ThemePreference.allCases) { pref in
+                let isSelected = selection == pref
+                Button {
+                    selection = pref
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: pref.symbolName)
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(pref.label)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(isSelected ? AppTheme.textPrimary : AppTheme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(isSelected ? AppTheme.bgActive : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(pref.fullLabel)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(AppTheme.bgMain)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(AppTheme.border, lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Flat Status Badges
 
 struct OnIPodBadge: View {
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 10, weight: .bold))
+            Image(systemName: "checkmark")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(AppTheme.accent)
             Text("On iPod")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(AppTheme.textPrimary)
+                .lineLimit(1)
         }
-        .foregroundStyle(AppTheme.emeraldSoft)
-        .padding(.horizontal, 8)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 7)
         .padding(.vertical, 3)
         .background(
-            Capsule().fill(AppTheme.emerald.opacity(0.14))
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(AppTheme.bgSidebar)
         )
         .overlay(
-            Capsule().strokeBorder(AppTheme.emerald.opacity(0.32), lineWidth: 0.7)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(AppTheme.border, lineWidth: 1)
         )
     }
 }
@@ -330,47 +495,43 @@ struct PodcastBookmarkBadge: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "waveform")
-                .font(.system(size: 9.5, weight: .bold))
+                .font(.system(size: 9, weight: .semibold))
             Text("Podcast")
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
         }
-        .foregroundStyle(AppTheme.iceAccent)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
+        .fixedSize(horizontal: true, vertical: false)
+        .foregroundStyle(AppTheme.textSecondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
         .background(
-            Capsule().fill(AppTheme.iceAccent.opacity(0.14))
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(AppTheme.bgSidebar)
         )
         .overlay(
-            Capsule().strokeBorder(AppTheme.iceAccent.opacity(0.30), lineWidth: 0.7)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(AppTheme.border, lineWidth: 1)
         )
     }
 }
 
-// MARK: - Cover Art Thumbnail With Fallback Gradient
+// MARK: - Flat Cover Art Thumbnail (Zero Gradients, Crisp 1px Border)
 
 struct CoverThumbnail: View {
     let url: URL?
     var titleSeed: String = ""
     var isLikedSongs: Bool = false
     var size: CGFloat = 40
-    var cornerRadius: CGFloat = 7
+    var cornerRadius: CGFloat = 5
 
     var body: some View {
         Group {
             if isLikedSongs {
                 ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.28, green: 0.16, blue: 0.92),
-                            Color(red: 0.54, green: 0.78, blue: 0.72)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+                    AppTheme.bgActive
                     Image(systemName: "heart.fill")
-                        .font(.system(size: size * 0.42, weight: .bold))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                        .font(.system(size: size * 0.42, weight: .semibold))
+                        .foregroundStyle(AppTheme.accent)
                 }
             } else if let url {
                 AsyncImage(url: url) { phase in
@@ -389,24 +550,16 @@ struct CoverThumbnail: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
+                .strokeBorder(AppTheme.border, lineWidth: 1)
         )
     }
 
     private var fallbackTile: some View {
-        let hue = Double(abs(titleSeed.hashValue % 360)) / 360.0
-        return ZStack {
-            LinearGradient(
-                colors: [
-                    Color(hue: hue, saturation: 0.55, brightness: 0.42),
-                    Color(hue: fmod(hue + 0.12, 1.0), saturation: 0.65, brightness: 0.22)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        ZStack {
+            AppTheme.bgHover
             Image(systemName: "music.note")
-                .font(.system(size: size * 0.38, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.75))
+                .font(.system(size: size * 0.36, weight: .medium))
+                .foregroundStyle(AppTheme.textSecondary)
         }
     }
 }

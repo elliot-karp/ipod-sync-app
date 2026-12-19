@@ -8,8 +8,8 @@ cd "${PROJECT_ROOT}"
 APP_NAME="iPod Sync"
 EXECUTABLE_NAME="IPodSync"
 BUNDLE_ID="com.elliot.ipodsync"
-APP_VERSION="${APP_VERSION:-1.0.3}"
-BUILD_NUMBER="${BUILD_NUMBER:-4}"
+APP_VERSION="${APP_VERSION:-1.0.4}"
+BUILD_NUMBER="${BUILD_NUMBER:-5}"
 SPOTIFY_DEFAULT_CLIENT_ID="${SPOTIFY_CLIENT_ID:-}"
 if [[ -z "${SPOTIFY_DEFAULT_CLIENT_ID}" && -f "${PROJECT_ROOT}/.spotify-client-id" ]]; then
     SPOTIFY_DEFAULT_CLIENT_ID="$(tr -d '[:space:]' < "${PROJECT_ROOT}/.spotify-client-id")"
@@ -103,10 +103,18 @@ EOF
 
 echo -n "APPL????" > "${CONTENTS_DIR}/PkgInfo"
 
-echo "==> [5/5] Stripping quarantine xattrs & ad-hoc code signing..."
+# Auto-detect local Apple Development certificate so macOS TCC remembers Removable Volume permissions across rebuilds
+# (Pass CODESIGN_IDENTITY="-" in CI / public release builds to force universal ad-hoc signing)
+SIGN_ID="${CODESIGN_IDENTITY:-}"
+if [[ -z "${SIGN_ID}" && -z "${CI:-}" ]]; then
+    SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $2; exit}')"
+fi
+SIGN_ID="${SIGN_ID:--}"
+
+echo "==> [5/5] Stripping quarantine xattrs & code signing (${SIGN_ID})..."
 xattr -cr "${APP_BUNDLE}" 2>/dev/null || true
-codesign --force --sign - "${BUNDLED_BIN_DIR}/ffmpeg"
-codesign --force --sign - "${BUNDLED_BIN_DIR}/yt-dlp"
-codesign --force --deep --sign - "${APP_BUNDLE}"
+codesign --force --sign "${SIGN_ID}" "${BUNDLED_BIN_DIR}/ffmpeg"
+codesign --force --sign "${SIGN_ID}" "${BUNDLED_BIN_DIR}/yt-dlp"
+codesign --force --sign "${SIGN_ID}" "${APP_BUNDLE}"
 
 echo "==> Built app bundle: ${APP_BUNDLE}"

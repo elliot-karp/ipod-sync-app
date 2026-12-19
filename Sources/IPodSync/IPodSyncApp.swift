@@ -3,30 +3,51 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot"),
+           idx + 1 < CommandLine.arguments.count {
+            let outDir = URL(fileURLWithPath: CommandLine.arguments[idx + 1], isDirectory: true)
+            NSApplication.shared.setActivationPolicy(.accessory)
+            Task { @MainActor in
+                await SnapshotHarness.run(outputDir: outDir)
+                NSApplication.shared.terminate(nil)
+            }
+            return
+        }
         NSApplication.shared.setActivationPolicy(.regular)
-        NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+        let savedRaw = UserDefaults.standard.string(forKey: ThemePreference.defaultsKey) ?? ThemePreference.system.rawValue
+        let pref = ThemePreference(rawValue: savedRaw) ?? .system
+        NSApplication.shared.appearance = pref.nsAppearance
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !CommandLine.arguments.contains("--snapshot")
     }
 }
 
 @main
 struct IPodSyncApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @StateObject private var coordinator = AppCoordinator()
+    @StateObject private var coordinator = AppCoordinator(snapshotMode: CommandLine.arguments.contains("--snapshot"))
 
     var body: some Scene {
         WindowGroup("iPod Sync") {
             MainWindowView()
                 .environmentObject(coordinator)
+                .preferredColorScheme(coordinator.themePreference.preferredColorScheme)
                 .frame(minWidth: 940, minHeight: 620)
+                .ignoresSafeArea(.container, edges: .top)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1080, height: 700)
+        .defaultSize(width: 1120, height: 720)
         .commands {
+            CommandMenu("Appearance") {
+                ForEach(ThemePreference.allCases) { pref in
+                    Button(pref.fullLabel) {
+                        coordinator.themePreference = pref
+                    }
+                }
+            }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
                     coordinator.openSettings(tab: .updates)

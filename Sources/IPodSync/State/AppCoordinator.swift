@@ -14,6 +14,7 @@ enum SidebarSelection: Hashable {
 }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
+    case appearance = "Appearance"
     case ipod = "iPod"
     case spotify = "Spotify"
     case updates = "Updates"
@@ -23,6 +24,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var symbolName: String {
         switch self {
+        case .appearance: return "circle.lefthalf.filled"
         case .ipod: return "ipod"
         case .spotify: return "waveform"
         case .updates: return "arrow.triangle.2.circlepath"
@@ -65,6 +67,35 @@ struct ActiveBackupState {
     }
 }
 
+struct PendingMirroredSyncPrompt: Equatable {
+    struct PlaylistDelta: Equatable, Identifiable {
+        let playlist: SpotifyPlaylist
+        let missingCount: Int
+        var id: String { playlist.id }
+    }
+
+    let playlists: [PlaylistDelta]
+    let totalUniqueMissingSongs: Int
+
+    /// e.g. `"“On spruce st.” (2), “bee” (1)"`
+    var playlistListSummary: String {
+        let formatted = playlists.prefix(3).map { "“\($0.playlist.name)” (\($0.missingCount))" }
+        if playlists.count <= 3 {
+            return formatted.joined(separator: ", ")
+        }
+        return formatted.joined(separator: ", ") + " +\(playlists.count - 3) more"
+    }
+}
+
+struct PendingPlaylistRenameItem: Equatable, Identifiable {
+    let ipodPlaylistID: UInt64
+    let spotifyPlaylistID: String
+    let currentIPodName: String
+    let upstreamSpotifyName: String
+
+    var id: UInt64 { ipodPlaylistID }
+}
+
 @MainActor
 final class AppCoordinator: ObservableObject {
     // MARK: - Services
@@ -75,13 +106,30 @@ final class AppCoordinator: ObservableObject {
     let updater = AppUpdateManager()
 
     // MARK: - Navigation & UI State
+    static let onboardingDismissedKey = "ipodsync.hasDismissedOnboarding"
+
     @Published var selection: SidebarSelection = .ipodAllSongs
+    @Published var hasCheckedInitialSpotifySession: Bool = false
+    @Published var hasDismissedOnboarding: Bool = UserDefaults.standard.bool(forKey: AppCoordinator.onboardingDismissedKey)
+    @Published var themePreference: ThemePreference = {
+        let raw = UserDefaults.standard.string(forKey: ThemePreference.defaultsKey) ?? ThemePreference.system.rawValue
+        return ThemePreference(rawValue: raw) ?? .system
+    }() {
+        didSet {
+            UserDefaults.standard.set(themePreference.rawValue, forKey: ThemePreference.defaultsKey)
+            NSApplication.shared.appearance = themePreference.nsAppearance
+        }
+    }
     @Published var isSettingsPresented: Bool = false
-    @Published var selectedSettingsTab: SettingsTab = .ipod
+    @Published var selectedSettingsTab: SettingsTab = .appearance
     @Published var toast: ToastMessage?
     @Published var showNewPlaylistSheet: Bool = false
     @Published var renamePlaylistTarget: IPodPlaylist?
     @Published var confirmDeletePlaylistWithSongs: IPodPlaylist?
+    @Published var pendingMirroredSyncPrompt: PendingMirroredSyncPrompt?
+    @Published var pendingPlaylistRenames: [PendingPlaylistRenameItem] = []
+    private var lastPromptedDeviceAndMissingSignature: String?
+    private var dismissedRenameSignatures: Set<String> = []
 
     // MARK: - iPod State
     @Published private(set) var activeDevice: IPodDevice?
@@ -92,7 +140,10 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var spotifyUser: SpotifyUser?
     @Published private(set) var spotifyPlaylists: [SpotifyPlaylist] = []
     @Published private(set) var tracksByPlaylistID: [String: [SpotifyTrack]] = [:]
+    @Published private(set) var nextTrackPageURLByPlaylistID: [String: URL] = [:]
+    @Published private(set) var totalTracksByPlaylistID: [String: Int] = [:]
     @Published private(set) var loadingPlaylistIDs: Set<String> = []
+    @Published private(set) var loadingMorePlaylistIDs: Set<String> = []
     @Published private(set) var isAuthenticatingSpotify: Bool = false
     @Published private(set) var isLoadingSpotifyPlaylists: Bool = false
     @Published var customClientIDInput: String = UserDefaults.standard.string(forKey: SpotifyPKCEAuth.customClientIDDefaultsKey) ?? ""
@@ -130,10 +181,14 @@ final class AppCoordinator: ObservableObject {
     private var historicalPlaylistIntents: [QueuedPlaylistIntent] = []
     private var isFlushingToIPod: Bool = false
 
-    init() {
+    init(snapshotMode: Bool = false) {
         let args = CommandLine.arguments
         self.demoSpotifyMode = args.contains("--demo-spotify")
-        self.deviceMonitor = DeviceMonitor(simulatedFolderURL: nil, startObservingWorkspace: true)
+        self.deviceMonitor = DeviceMonitor(simulatedFolderURL: nil, startObservingWorkspace: !snapshotMode)
+
+        guard !snapshotMode else { return }
+
+        NSApplication.shared.appearance = themePreference.nsAppearance
 
         deviceMonitor.$activeDevice
             .receive(on: RunLoop.main)
@@ -151,6 +206,41 @@ final class AppCoordinator: ObservableObject {
             await bootstrapSpotify()
             await performStartupAutoUpdatesIfEnabled()
         }
+    }
+
+    var shouldShowOnboardingLanding: Bool {
+        hasCheckedInitialSpotifySession && spotifyUser == nil && !hasDismissedOnboarding
+    }
+
+    func skipOnboarding() {
+        hasDismissedOnboarding = true
+        UserDefaults.standard.set(true, forKey: Self.onboardingDismissedKey)
+        selection = .ipodAllSongs
+    }
+
+    func applySnapshotFixture(
+        device: IPodDevice?,
+        snapshot: IPodLibrarySnapshot,
+        spotifyUser: SpotifyUser?,
+        spotifyPlaylists: [SpotifyPlaylist],
+        tracksByPlaylistID: [String: [SpotifyTrack]],
+        activeSync: ActiveSyncState? = nil,
+        activeBackup: ActiveBackupState? = nil,
+        syncQueueTracks: [SpotifyTrack] = [],
+        perTrackStages: [String: TrackDownloadStage] = [:],
+        showOnboarding: Bool = false
+    ) {
+        self.activeDevice = device
+        self.snapshot = snapshot
+        self.spotifyUser = spotifyUser
+        self.spotifyPlaylists = spotifyPlaylists
+        self.tracksByPlaylistID = tracksByPlaylistID
+        self.activeSync = activeSync
+        self.activeBackup = activeBackup
+        self.syncQueueTracks = syncQueueTracks
+        self.perTrackStages = perTrackStages
+        self.hasCheckedInitialSpotifySession = true
+        self.hasDismissedOnboarding = !showOnboarding
     }
 
     // MARK: - Toast Helper
@@ -175,6 +265,8 @@ final class AppCoordinator: ObservableObject {
     func reloadIPodLibrary() {
         guard let device = activeDevice else {
             snapshot = IPodLibrarySnapshot()
+            pendingMirroredSyncPrompt = nil
+            pendingPlaylistRenames = []
             return
         }
         isLoadingIPod = true
@@ -186,6 +278,7 @@ final class AppCoordinator: ObservableObject {
                 switch result {
                 case .success(let snap):
                     self.snapshot = snap
+                    self.runBackgroundMirroredPlaylistCheck()
                 case .failure(let err):
                     self.showToast("Could not read iPod database: \(err.localizedDescription)", kind: .error)
                 }
@@ -278,6 +371,7 @@ final class AppCoordinator: ObservableObject {
                 switch res {
                 case .success(let snap):
                     self.snapshot = snap
+                    self.evaluatePlaylistRenamePrompts()
                     self.showToast("Renamed playlist to “\(trimmed)”", kind: .success)
                 case .failure(let err):
                     self.showToast("Rename failed: \(err.localizedDescription)", kind: .error)
@@ -600,12 +694,16 @@ final class AppCoordinator: ObservableObject {
     // MARK: - Spotify Auth & Browsing
 
     func bootstrapSpotify() async {
+        defer { self.hasCheckedInitialSpotifySession = true }
         if demoSpotifyMode {
             populateDemoSpotify()
+            self.hasDismissedOnboarding = true
             return
         }
         if let user = await spotifyClient.restoreSession() {
             self.spotifyUser = user
+            self.hasDismissedOnboarding = true
+            UserDefaults.standard.set(true, forKey: Self.onboardingDismissedKey)
             await refreshSpotifyPlaylists()
         }
     }
@@ -629,6 +727,8 @@ final class AppCoordinator: ObservableObject {
             do {
                 let user = try await spotifyClient.signIn()
                 self.spotifyUser = user
+                self.hasDismissedOnboarding = true
+                UserDefaults.standard.set(true, forKey: Self.onboardingDismissedKey)
                 showToast("Connected Spotify as \(user.displayName)", kind: .success)
                 await refreshSpotifyPlaylists()
                 if let first = self.spotifyPlaylists.first {
@@ -646,6 +746,11 @@ final class AppCoordinator: ObservableObject {
             self.spotifyUser = nil
             self.spotifyPlaylists = []
             self.tracksByPlaylistID = [:]
+            self.nextTrackPageURLByPlaylistID = [:]
+            self.totalTracksByPlaylistID = [:]
+            self.loadingMorePlaylistIDs = []
+            self.pendingMirroredSyncPrompt = nil
+            self.pendingPlaylistRenames = []
             if case .spotifyPlaylist = selection {
                 selection = .spotifyConnect
             }
@@ -661,6 +766,7 @@ final class AppCoordinator: ObservableObject {
         do {
             let lists = try await spotifyClient.fetchPlaylists()
             self.spotifyPlaylists = lists
+            evaluatePlaylistRenamePrompts()
             // Preload track lists for mirrored playlists & playlists in the background so missing counts show immediately on iPod views
             prefetchPlaylistTracksForMissingCounts(lists)
         } catch {
@@ -669,9 +775,14 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func prefetchPlaylistTracksForMissingCounts(_ playlists: [SpotifyPlaylist]) {
-        // Preload tracks for playlists already mirrored on the iPod so missing counts show immediately without spamming background network updates
-        let linkedOnly = playlists.filter { isSpotifyPlaylistLinked($0) && tracksByPlaylistID[$0.id] == nil }
-        guard !linkedOnly.isEmpty else { return }
+        // Preload tracks for playlists already mirrored on the iPod (skip huge 1,000+ playlists like Liked Songs) so missing counts show immediately without spamming background network updates
+        let linkedOnly = playlists.filter {
+            !$0.isLikedSongs && $0.trackCount <= 500 && isSpotifyPlaylistLinked($0) && tracksByPlaylistID[$0.id] == nil
+        }
+        if linkedOnly.isEmpty {
+            evaluateMirroredSyncPrompt()
+            return
+        }
         Task {
             var batch: [String: [SpotifyTrack]] = [:]
             for pl in linkedOnly {
@@ -686,14 +797,237 @@ final class AppCoordinator: ObservableObject {
             if !batch.isEmpty {
                 for (k, v) in batch {
                     self.tracksByPlaylistID[k] = v
+                    self.totalTracksByPlaylistID[k] = v.count
+                    self.nextTrackPageURLByPlaylistID.removeValue(forKey: k)
+                }
+            }
+            self.evaluateMirroredSyncPrompt()
+        }
+    }
+
+    /// Background check triggered on boot (and whenever an iPod is plugged in) to inspect all mirrored Spotify playlists
+    /// and surface a 1-click "New songs in X, Y, Z — Sync Now?" banner if any tracks are missing on the iPod.
+    func runBackgroundMirroredPlaylistCheck() {
+        guard activeDevice != nil, spotifyUser != nil, !spotifyPlaylists.isEmpty else { return }
+        evaluatePlaylistRenamePrompts()
+        prefetchPlaylistTracksForMissingCounts(spotifyPlaylists)
+    }
+
+    /// Detects any mirrored playlists whose upstream Spotify title differs from the current iPod playlist name.
+    func evaluatePlaylistRenamePrompts() {
+        guard let device = activeDevice, spotifyUser != nil, !spotifyPlaylists.isEmpty else {
+            pendingPlaylistRenames = []
+            return
+        }
+
+        let spotifyByID = Dictionary(uniqueKeysWithValues: spotifyPlaylists.map { ($0.id, $0) })
+        var items: [PendingPlaylistRenameItem] = []
+
+        for pl in snapshot.userPlaylists {
+            guard let spID = linkedSpotifyID(for: pl),
+                  let sp = spotifyByID[spID] else { continue }
+            let ipodTrimmed = pl.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let upstreamTrimmed = sp.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !upstreamTrimmed.isEmpty, ipodTrimmed != upstreamTrimmed else { continue }
+
+            let sig = "\(device.id)::\(pl.id)::\(ipodTrimmed)->\(upstreamTrimmed)"
+            if dismissedRenameSignatures.contains(sig) { continue }
+
+            items.append(
+                PendingPlaylistRenameItem(
+                    ipodPlaylistID: pl.id,
+                    spotifyPlaylistID: spID,
+                    currentIPodName: ipodTrimmed,
+                    upstreamSpotifyName: upstreamTrimmed
+                )
+            )
+        }
+
+        if pendingPlaylistRenames != items {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                pendingPlaylistRenames = items
+            }
+        }
+    }
+
+    /// Returns the upstream Spotify name when a mirrored iPod playlist has been renamed upstream on Spotify (even if banner was dismissed).
+    func upstreamChangedSpotifyName(for playlist: IPodPlaylist) -> String? {
+        guard let spID = linkedSpotifyID(for: playlist),
+              let sp = spotifyPlaylists.first(where: { $0.id == spID }) else { return nil }
+        let ipodTrimmed = playlist.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let upstreamTrimmed = sp.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (!upstreamTrimmed.isEmpty && ipodTrimmed != upstreamTrimmed) ? upstreamTrimmed : nil
+    }
+
+    func syncMirroredPlaylistNames(_ items: [PendingPlaylistRenameItem]? = nil) {
+        guard let device = activeDevice else { return }
+        let targets = items ?? pendingPlaylistRenames
+        guard !targets.isEmpty else { return }
+
+        let store = IPodLibraryStore(device: device)
+        Task.detached(priority: .userInitiated) {
+            let res = Result { () -> IPodLibrarySnapshot in
+                var latest = try store.load()
+                for item in targets {
+                    latest = try store.updatePlaylist(id: item.ipodPlaylistID, name: item.upstreamSpotifyName, trackDBIDs: nil)
+                }
+                return latest
+            }
+            await MainActor.run {
+                switch res {
+                case .success(let snap):
+                    self.snapshot = snap
+                    self.evaluatePlaylistRenamePrompts()
+                    if targets.count == 1, let first = targets.first {
+                        self.showToast("Synced playlist name to “\(first.upstreamSpotifyName)”", kind: .success)
+                    } else {
+                        self.showToast("Synced \(targets.count) playlist names with Spotify", kind: .success)
+                    }
+                case .failure(let err):
+                    self.showToast("Could not sync playlist name: \(err.localizedDescription)", kind: .error)
                 }
             }
         }
     }
 
-    /// Returns exact missing track count when tracks are loaded, or `nil` while still loading.
+    func dismissPendingPlaylistRenames() {
+        if let device = activeDevice {
+            for item in pendingPlaylistRenames {
+                let sig = "\(device.id)::\(item.ipodPlaylistID)::\(item.currentIPodName)->\(item.upstreamSpotifyName)"
+                dismissedRenameSignatures.insert(sig)
+            }
+        }
+        withAnimation(.easeOut(duration: 0.15)) {
+            pendingPlaylistRenames = []
+        }
+    }
+
+    // MARK: - Active Sync Helpers for Floating Playlists & Songs to Top
+
+    /// Returns `true` when `trackID` is actively queued/matching/downloading/tagging in the live sync pipeline.
+    func isSpotifyTrackActivelySyncing(_ trackID: String) -> Bool {
+        guard activeSync != nil, !preExistingQueueIDs.contains(trackID) else { return false }
+        guard let stage = perTrackStages[trackID] else { return false }
+        switch stage {
+        case .queued, .matching, .downloading, .tagging:
+            return true
+        case .completed, .failed:
+            return false
+        }
+    }
+
+    /// Set of Spotify playlist IDs currently being synced in the active pipeline.
+    var activelySyncingSpotifyPlaylistIDs: Set<String> {
+        guard activeSync != nil else { return [] }
+        var ids = Set<String>()
+        for intent in historicalPlaylistIntents {
+            if case .mirrorSpotify(let pl, let trackIDs) = intent {
+                let stillActive = pendingPlaylistIntents.contains(where: {
+                    if case .mirrorSpotify(let p, _) = $0 { return p.id == pl.id }
+                    return false
+                }) || trackIDs.contains(where: { isSpotifyTrackActivelySyncing($0) })
+                if stillActive {
+                    ids.insert(pl.id)
+                }
+            }
+        }
+        return ids
+    }
+
+    /// Set of iPod playlist IDs currently being synced (either mirrored from Spotify or custom playlist target).
+    var activelySyncingIPodPlaylistIDs: Set<UInt64> {
+        guard activeSync != nil else { return [] }
+        var ids = Set<UInt64>()
+        let activeSp = activelySyncingSpotifyPlaylistIDs
+        for spID in activeSp {
+            if let ipodID = snapshot.meta.spotifyPlaylistToID[spID] {
+                ids.insert(ipodID)
+            }
+        }
+        for intent in historicalPlaylistIntents {
+            if case .appendCustom(let plID, let trackIDs) = intent {
+                let stillActive = pendingPlaylistIntents.contains(where: {
+                    if case .appendCustom(let pID, _) = $0 { return pID == plID }
+                    return false
+                }) || trackIDs.contains(where: { isSpotifyTrackActivelySyncing($0) })
+                if stillActive {
+                    ids.insert(plID)
+                }
+            }
+        }
+        return ids
+    }
+
+    func evaluateMirroredSyncPrompt() {
+        guard let device = activeDevice, spotifyUser != nil, activeSync == nil else {
+            if activeDevice == nil || activeSync != nil {
+                pendingMirroredSyncPrompt = nil
+            }
+            return
+        }
+
+        let linked = spotifyPlaylists.filter { !$0.isLikedSongs && isSpotifyPlaylistLinked($0) }
+        guard !linked.isEmpty else {
+            pendingMirroredSyncPrompt = nil
+            return
+        }
+
+        var deltas: [PendingMirroredSyncPrompt.PlaylistDelta] = []
+        var uniqueMissingIDs = Set<String>()
+
+        for pl in linked {
+            guard nextTrackPageURLByPlaylistID[pl.id] == nil,
+                  let tracks = tracksByPlaylistID[pl.id] else {
+                // Wait until all linked playlists finish prefetching before prompting so the list is complete
+                return
+            }
+            let missingInPlaylist = tracks.filter { !isSpotifyTrackOnIPod($0) }
+            if !missingInPlaylist.isEmpty {
+                deltas.append(.init(playlist: pl, missingCount: missingInPlaylist.count))
+                for t in missingInPlaylist {
+                    uniqueMissingIDs.insert(t.id)
+                }
+            }
+        }
+
+        guard !deltas.isEmpty else {
+            pendingMirroredSyncPrompt = nil
+            return
+        }
+
+        let sig = "\(device.id)::" + deltas.map { "\($0.playlist.id)=\($0.missingCount)" }.sorted().joined(separator: "|")
+        guard sig != lastPromptedDeviceAndMissingSignature else { return }
+        lastPromptedDeviceAndMissingSignature = sig
+
+        withAnimation(.easeInOut(duration: 0.18)) {
+            pendingMirroredSyncPrompt = PendingMirroredSyncPrompt(
+                playlists: deltas,
+                totalUniqueMissingSongs: uniqueMissingIDs.count
+            )
+        }
+    }
+
+    func acceptPendingMirroredSyncPrompt() {
+        guard let prompt = pendingMirroredSyncPrompt else { return }
+        withAnimation(.easeOut(duration: 0.15)) {
+            pendingMirroredSyncPrompt = nil
+        }
+        for item in prompt.playlists {
+            syncFullSpotifyPlaylist(item.playlist)
+        }
+    }
+
+    func dismissPendingMirroredSyncPrompt() {
+        withAnimation(.easeOut(duration: 0.15)) {
+            pendingMirroredSyncPrompt = nil
+        }
+    }
+
+    /// Returns exact missing track count when all tracks in the playlist are loaded, or `nil` while still loading/paged.
     func missingTrackCount(for playlist: SpotifyPlaylist) -> Int? {
-        guard activeDevice != nil, let tracks = tracksByPlaylistID[playlist.id] else { return nil }
+        guard activeDevice != nil,
+              nextTrackPageURLByPlaylistID[playlist.id] == nil,
+              let tracks = tracksByPlaylistID[playlist.id] else { return nil }
         return tracks.reduce(0) { count, track in
             count + (isSpotifyTrackOnIPod(track) ? 0 : 1)
         }
@@ -708,7 +1042,7 @@ final class AppCoordinator: ObservableObject {
         var seenMissingIDs = Set<String>()
         var allLoaded = true
         for pl in linked {
-            if let tracks = tracksByPlaylistID[pl.id] {
+            if nextTrackPageURLByPlaylistID[pl.id] == nil, let tracks = tracksByPlaylistID[pl.id] {
                 for t in tracks where !isSpotifyTrackOnIPod(t) {
                     seenMissingIDs.insert(t.id)
                 }
@@ -719,19 +1053,116 @@ final class AppCoordinator: ObservableObject {
         return (linked.count, seenMissingIDs.count, allLoaded)
     }
 
+    func hasMoreTracksToLoad(for playlist: SpotifyPlaylist) -> Bool {
+        nextTrackPageURLByPlaylistID[playlist.id] != nil
+    }
+
     func loadTracksIfNeeded(for playlist: SpotifyPlaylist, forceReload: Bool = false) {
         if demoSpotifyMode { return }
         if !forceReload, tracksByPlaylistID[playlist.id] != nil { return }
         guard !loadingPlaylistIDs.contains(playlist.id) else { return }
 
         loadingPlaylistIDs.insert(playlist.id)
+        loadingMorePlaylistIDs.remove(playlist.id)
+        if forceReload {
+            nextTrackPageURLByPlaylistID.removeValue(forKey: playlist.id)
+        }
+
         Task {
             defer { self.loadingPlaylistIDs.remove(playlist.id) }
             do {
-                let tracks = try await spotifyClient.fetchTracks(for: playlist)
-                self.tracksByPlaylistID[playlist.id] = tracks
+                // Load the first 100 songs immediately (~2 fast requests on Liked Songs, 1 on playlists)
+                // so even a 5,400-song Liked Songs library renders in <0.5s, then infinite-scrolls 100 at a time!
+                let batch = try await spotifyClient.fetchTrackBatch(
+                    for: playlist,
+                    nextPageURL: nil,
+                    maxTracksToLoad: 100
+                )
+                self.tracksByPlaylistID[playlist.id] = batch.tracks
+                self.totalTracksByPlaylistID[playlist.id] = max(batch.totalCount, batch.tracks.count)
+                if let nextURL = batch.nextPageURL {
+                    self.nextTrackPageURLByPlaylistID[playlist.id] = nextURL
+                } else {
+                    self.nextTrackPageURLByPlaylistID.removeValue(forKey: playlist.id)
+                }
             } catch {
                 showToast("Could not load “\(playlist.name)”: \(error.localizedDescription)", kind: .error)
+            }
+        }
+    }
+
+    /// Loads the next 100 tracks when the user scrolls near the bottom of a large playlist / Liked Songs.
+    func loadMoreTracksIfNeeded(for playlist: SpotifyPlaylist) {
+        if demoSpotifyMode { return }
+        guard !loadingPlaylistIDs.contains(playlist.id),
+              !loadingMorePlaylistIDs.contains(playlist.id),
+              let nextURL = nextTrackPageURLByPlaylistID[playlist.id] else {
+            return
+        }
+
+        loadingMorePlaylistIDs.insert(playlist.id)
+        Task {
+            defer { self.loadingMorePlaylistIDs.remove(playlist.id) }
+            do {
+                let batch = try await spotifyClient.fetchTrackBatch(
+                    for: playlist,
+                    nextPageURL: nextURL,
+                    maxTracksToLoad: 100
+                )
+                var merged = self.tracksByPlaylistID[playlist.id] ?? []
+                var existingIDs = Set(merged.map(\.id))
+                for t in batch.tracks where existingIDs.insert(t.id).inserted {
+                    merged.append(t)
+                }
+                self.tracksByPlaylistID[playlist.id] = merged
+                self.totalTracksByPlaylistID[playlist.id] = max(batch.totalCount, merged.count)
+                if let cursor = batch.nextPageURL {
+                    self.nextTrackPageURLByPlaylistID[playlist.id] = cursor
+                } else {
+                    self.nextTrackPageURLByPlaylistID.removeValue(forKey: playlist.id)
+                }
+            } catch {
+                showToast("Could not load more songs: \(error.localizedDescription)", kind: .error)
+            }
+        }
+    }
+
+    /// Fetches every remaining page of a partially loaded playlist on-demand (e.g. if the user clicks `Load All` or `Sync Full Playlist`).
+    func loadAllRemainingTracks(for playlist: SpotifyPlaylist) {
+        if demoSpotifyMode { return }
+        guard !loadingPlaylistIDs.contains(playlist.id),
+              !loadingMorePlaylistIDs.contains(playlist.id),
+              let startURL = nextTrackPageURLByPlaylistID[playlist.id] else {
+            return
+        }
+
+        loadingMorePlaylistIDs.insert(playlist.id)
+        Task {
+            defer { self.loadingMorePlaylistIDs.remove(playlist.id) }
+            do {
+                var cursor: URL? = startURL
+                while let next = cursor {
+                    let batch = try await spotifyClient.fetchTrackBatch(
+                        for: playlist,
+                        nextPageURL: next,
+                        maxTracksToLoad: 250
+                    )
+                    var merged = self.tracksByPlaylistID[playlist.id] ?? []
+                    var existingIDs = Set(merged.map(\.id))
+                    for t in batch.tracks where existingIDs.insert(t.id).inserted {
+                        merged.append(t)
+                    }
+                    self.tracksByPlaylistID[playlist.id] = merged
+                    self.totalTracksByPlaylistID[playlist.id] = max(batch.totalCount, merged.count)
+                    cursor = batch.nextPageURL
+                    if let cursor {
+                        self.nextTrackPageURLByPlaylistID[playlist.id] = cursor
+                    } else {
+                        self.nextTrackPageURLByPlaylistID.removeValue(forKey: playlist.id)
+                    }
+                }
+            } catch {
+                showToast("Could not finish loading “\(playlist.name)”: \(error.localizedDescription)", kind: .error)
             }
         }
     }
@@ -744,15 +1175,18 @@ final class AppCoordinator: ObservableObject {
             showToast("Plug in your iPod first to sync “\(playlist.name)”", kind: .error)
             return
         }
-        if let tracks = tracksByPlaylistID[playlist.id], !tracks.isEmpty {
+        if nextTrackPageURLByPlaylistID[playlist.id] == nil,
+           let tracks = tracksByPlaylistID[playlist.id], !tracks.isEmpty {
             syncFullSpotifyPlaylist(playlist)
             return
         }
-        showToast("Loading “\(playlist.name)” from Spotify…", kind: .info)
+        showToast("Loading all songs in “\(playlist.name)” from Spotify…", kind: .info)
         Task {
             do {
                 let tracks = try await spotifyClient.fetchTracks(for: playlist)
                 self.tracksByPlaylistID[playlist.id] = tracks
+                self.totalTracksByPlaylistID[playlist.id] = tracks.count
+                self.nextTrackPageURLByPlaylistID.removeValue(forKey: playlist.id)
                 if tracks.isEmpty {
                     showToast("“\(playlist.name)” has no songs", kind: .info)
                 } else {
@@ -826,6 +1260,10 @@ final class AppCoordinator: ObservableObject {
     func syncFullSpotifyPlaylist(_ playlist: SpotifyPlaylist) {
         guard activeDevice != nil else {
             showToast("Plug in your iPod first to sync “\(playlist.name)”", kind: .error)
+            return
+        }
+        if nextTrackPageURLByPlaylistID[playlist.id] != nil {
+            fetchAndSyncSpotifyPlaylist(playlist)
             return
         }
         guard let tracks = tracksByPlaylistID[playlist.id], !tracks.isEmpty else {
@@ -968,6 +1406,7 @@ final class AppCoordinator: ObservableObject {
         intent: QueuedPlaylistIntent?
     ) {
         let wasAlreadyRunning = activeSync != nil
+        pendingMirroredSyncPrompt = nil
         // If previous queue had completely finished, start clean unless user is appending mid-run or has failed items
         if !wasAlreadyRunning && failedTrackIDsInQueue.isEmpty {
             syncQueueTracks = []

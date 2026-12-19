@@ -398,6 +398,64 @@ final class SpotifyAudioKitTests: XCTestCase {
         }
     }
 
+    func testFetchTrackBatchLoads100AtATimeWithNextPageCursor() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spotifykit-batch-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let sessionFile = tempDir.appendingPathComponent("spotify-session.json")
+
+        let activeSession = SpotifySessionBundle(
+            accessToken: "valid_token",
+            refreshToken: "valid_refresh",
+            expiresAt: Date().addingTimeInterval(3600),
+            clientID: "mock_client_id",
+            cachedUser: SpotifyUser(id: "u1", displayName: "Elliot")
+        )
+        SpotifyClient.saveSessionToDisk(activeSession, at: sessionFile)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockSpotifyURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+
+        func makeItemsJSON(start: Int, count: Int) -> String {
+            (start..<(start + count)).map { i in
+                """
+                {"track":{"id":"trk_\(i)","uri":"spotify:track:trk_\(i)","name":"Song \(i)","type":"track","duration_ms":200000,"artists":[{"name":"Artist"}],"album":{"name":"Album"}}}
+                """
+            }.joined(separator: ",")
+        }
+
+        var requestedOffsets: [Int] = []
+        MockSpotifyURLProtocol.requestHandler = { request in
+            let url = request.url!
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+            let offset = Int(comps.queryItems?.first(where: { $0.name == "offset" })?.value ?? "0") ?? 0
+            requestedOffsets.append(offset)
+            let nextOffset = offset + 50
+            let nextField = nextOffset < 150 ? "\"https://api.spotify.com/v1/me/tracks?offset=\(nextOffset)&limit=50\"" : "null"
+            let json = """
+            {"items":[\(makeItemsJSON(start: offset, count: 50))],"total":5400,"limit":50,"offset":\(offset),"next":\(nextField)}
+            """
+            return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(json.utf8))
+        }
+
+        let client = SpotifyClient(sessionFileURL: sessionFile, urlSession: mockSession)
+        let liked = SpotifyPlaylist.likedSongs(trackCount: 5400, ownerName: "Elliot")
+
+        // First batch should stop right at 100 songs (2 pages of 50) and return the offset=100 cursor
+        let firstBatch = try await client.fetchTrackBatch(for: liked, nextPageURL: nil, maxTracksToLoad: 100)
+        XCTAssertEqual(firstBatch.tracks.count, 100)
+        XCTAssertEqual(firstBatch.totalCount, 5400)
+        XCTAssertEqual(requestedOffsets, [0, 50])
+        let cursor = try XCTUnwrap(firstBatch.nextPageURL)
+
+        // Scrolling down loads the next batch from offset=100
+        let secondBatch = try await client.fetchTrackBatch(for: liked, nextPageURL: cursor, maxTracksToLoad: 100)
+        XCTAssertEqual(secondBatch.tracks.count, 50)
+        XCTAssertNil(secondBatch.nextPageURL)
+        XCTAssertEqual(requestedOffsets, [0, 50, 100])
+    }
+
     // MARK: - 3. YouTube Candidate Scoring Tests
 
     func testYouTubeCandidateScoringPrefersTopicAndOfficialAudioAndPenalizesUnwantedModifiers() {

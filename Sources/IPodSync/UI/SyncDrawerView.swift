@@ -1,198 +1,184 @@
 import SwiftUI
 
+/// Docked flush sync progress strip (no floating pill, no drop shadow, no gradients).
 struct SyncDrawerView: View {
     @EnvironmentObject var app: AppCoordinator
     let state: ActiveSyncState
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             CoverThumbnail(
                 url: state.currentCoverURL,
                 titleSeed: state.headline,
-                size: 42,
-                cornerRadius: 8
+                size: 34,
+                cornerRadius: 5
             )
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
                     Text(state.headline)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
                         .lineLimit(1)
 
-                    RetroLCDStatusPill(text: "DO NOT DISCONNECT", blinkingWarning: true)
+                    FlatStatusTag(text: "Do Not Disconnect", blinkingWarning: true)
                 }
 
                 Text(state.subheadline)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11))
                     .foregroundStyle(AppTheme.textSecondary)
                     .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            VStack(alignment: .trailing, spacing: 5) {
+            VStack(alignment: .trailing, spacing: 4) {
                 Text("\(min(state.completedCount + 1, state.totalCount)) / \(state.totalCount)")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(AppTheme.emeraldSoft)
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.accent)
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.10))
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [AppTheme.emerald, AppTheme.emeraldSoft],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(8, geo.size.width * state.overallFraction))
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(AppTheme.border)
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(AppTheme.accent)
+                            .frame(width: max(6, geo.size.width * state.overallFraction))
                             .animation(.easeOut(duration: 0.25), value: state.overallFraction)
                     }
                 }
-                .frame(width: 170, height: 6)
+                .frame(width: 112, height: 4)
             }
 
-            GlassActionButton(title: "Cancel", tint: AppTheme.textSecondary) {
+            SecondaryActionButton(title: "Cancel", tint: AppTheme.textSecondary) {
                 app.cancelActiveSync()
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(AppTheme.drawerBg.opacity(0.96))
-                .shadow(color: .black.opacity(0.6), radius: 22, y: 8)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(AppTheme.emerald.opacity(0.32), lineWidth: 1)
-        )
+        .padding(.vertical, 9)
+        .background(AppTheme.bgSidebar)
     }
 }
 
+/// Docked flush backup progress strip.
 struct BackupProgressDrawerView: View {
     @EnvironmentObject var app: AppCoordinator
     let state: ActiveBackupState
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AppTheme.iceAccent.opacity(0.16))
-                    .frame(width: 40, height: 40)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(AppTheme.bgMain)
+                    .frame(width: 34, height: 34)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(AppTheme.iceAccent.opacity(0.36), lineWidth: 0.9)
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(AppTheme.border, lineWidth: 1)
                     )
 
-                Image(systemName: "externaldrive.fill.badge.checkmark")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(AppTheme.iceAccent)
+                Image(systemName: "externaldrive")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(AppTheme.accent)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
                     Text("Backing Up to “\(state.destinationName)”")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
                         .lineLimit(1)
 
-                    RetroLCDStatusPill(text: "COPYING TO MAC")
+                    FlatStatusTag(text: "Copying to Mac", showDot: true)
                 }
 
                 Text(state.currentTrackTitle)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11))
                     .foregroundStyle(AppTheme.textSecondary)
                     .lineLimit(1)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            VStack(alignment: .trailing, spacing: 5) {
+            VStack(alignment: .trailing, spacing: 4) {
                 Text("\(min(state.completedCount + 1, state.totalCount)) / \(state.totalCount)")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(AppTheme.iceAccent)
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.accent)
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color.white.opacity(0.10))
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [AppTheme.iceAccent, Color.white.opacity(0.85)],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(8, geo.size.width * state.fraction))
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(AppTheme.border)
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(AppTheme.accent)
+                            .frame(width: max(6, geo.size.width * state.fraction))
                             .animation(.easeOut(duration: 0.2), value: state.fraction)
                     }
                 }
-                .frame(width: 170, height: 6)
+                .frame(width: 112, height: 4)
             }
 
-            GlassActionButton(title: "Cancel", tint: AppTheme.textSecondary) {
+            SecondaryActionButton(title: "Cancel", tint: AppTheme.textSecondary) {
                 app.cancelActiveBackup()
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(AppTheme.drawerBg.opacity(0.96))
-                .shadow(color: .black.opacity(0.6), radius: 22, y: 8)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(AppTheme.iceAccent.opacity(0.34), lineWidth: 1)
-        )
+        .padding(.vertical, 9)
+        .background(AppTheme.bgSidebar)
     }
 }
 
+/// Crisp flat toast banner with 1px border (no heavy shadow).
 struct ToastBannerView: View {
     let toast: ToastMessage
+    var onDismiss: (() -> Void)? = nil
 
     private var iconName: String {
         switch toast.kind {
         case .success: return "checkmark.circle.fill"
-        case .info: return "sparkles"
+        case .info: return "info.circle.fill"
         case .error: return "exclamationmark.triangle.fill"
         }
     }
 
-    private var accent: Color {
+    private var iconTint: Color {
         switch toast.kind {
-        case .success: return AppTheme.emeraldSoft
-        case .info: return AppTheme.iceAccent
-        case .error: return AppTheme.coralDanger
+        case .success, .info: return AppTheme.accent
+        case .error: return AppTheme.danger
         }
     }
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             Image(systemName: iconName)
-                .font(.system(size: 13.5, weight: .bold))
-                .foregroundStyle(accent)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(iconTint)
 
             Text(toast.text)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.white)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppTheme.textPrimary)
                 .lineLimit(2)
+
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .padding(.leading, 2)
+            }
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .background(
-            Capsule()
-                .fill(AppTheme.cardElevated.opacity(0.97))
-                .shadow(color: .black.opacity(0.45), radius: 14, y: 5)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(AppTheme.bgSidebar)
         )
         .overlay(
-            Capsule()
-                .strokeBorder(accent.opacity(0.42), lineWidth: 0.9)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(toast.kind == .error ? AppTheme.danger : AppTheme.border, lineWidth: 1)
         )
     }
 }
