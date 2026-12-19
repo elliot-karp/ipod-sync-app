@@ -81,6 +81,7 @@ final class AppCoordinator: ObservableObject {
     @Published var toast: ToastMessage?
     @Published var showNewPlaylistSheet: Bool = false
     @Published var renamePlaylistTarget: IPodPlaylist?
+    @Published var confirmDeletePlaylistWithSongs: IPodPlaylist?
 
     // MARK: - iPod State
     @Published private(set) var activeDevice: IPodDevice?

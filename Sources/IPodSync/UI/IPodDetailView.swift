@@ -50,7 +50,6 @@ private struct IPodDetailInnerView: View {
     @State private var selectedDBIDs: Set<UInt64> = []
     @State private var isDropTargeted: Bool = false
     @State private var confirmDeleteTracks: Bool = false
-    @State private var confirmDeletePlaylistWithSongsTarget: (id: UInt64, name: String, count: Int)? = nil
 
     private var currentPlaylist: IPodPlaylist? {
         if case .playlist(let id) = mode {
@@ -265,32 +264,6 @@ private struct IPodDetailInnerView: View {
         } message: {
             Text("This removes the audio file(s) from the iPod drive and updates iTunesDB.")
         }
-        .confirmationDialog(
-            "Delete playlist “\(confirmDeletePlaylistWithSongsTarget?.name ?? "")” AND permanently delete its \(confirmDeletePlaylistWithSongsTarget?.count ?? 0) song(s) from the iPod?",
-            isPresented: Binding(
-                get: { confirmDeletePlaylistWithSongsTarget != nil },
-                set: { if !$0 { confirmDeletePlaylistWithSongsTarget = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("Delete Playlist & Songs from iPod", role: .destructive) {
-                if let target = confirmDeletePlaylistWithSongsTarget {
-                    confirmDeletePlaylistWithSongsTarget = nil
-                    app.deletePlaylistAndTracks(id: target.id)
-                }
-            }
-            Button("Delete Playlist Only (Keep Songs)") {
-                if let target = confirmDeletePlaylistWithSongsTarget {
-                    confirmDeletePlaylistWithSongsTarget = nil
-                    app.deletePlaylist(id: target.id)
-                }
-            }
-            Button("Cancel", role: .cancel) {
-                confirmDeletePlaylistWithSongsTarget = nil
-            }
-        } message: {
-            Text("You already backed up your songs to your Mac — choose whether to delete just the playlist entry or wipe its audio files off the iPod too.")
-        }
     }
 
     private func toggleTrackSelection(_ dbid: UInt64) {
@@ -383,8 +356,12 @@ private struct IPodDetailInnerView: View {
                                     }
                                 },
                                 onDeletePlaylistAndSongs: {
-                                    if let pid = node.playlistID {
-                                        confirmDeletePlaylistWithSongsTarget = (pid, node.name, node.tracks.count)
+                                    if let pid = node.playlistID,
+                                       let pl = app.snapshot.userPlaylists.first(where: { $0.id == pid }) {
+                                        app.confirmDeletePlaylistWithSongs = pl
+                                    } else {
+                                        selectedDBIDs = Set(node.tracks.map(\.dbid))
+                                        confirmDeleteTracks = true
                                     }
                                 }
                             )
@@ -665,12 +642,37 @@ private struct IPodDetailInnerView: View {
                         }
 
                         GlassActionButton(
-                            title: "Delete \(selectedDBIDs.count)",
+                            title: "Delete \(selectedDBIDs.count) on iPod",
                             icon: "trash",
                             tint: AppTheme.coralDanger
                         ) {
                             confirmDeleteTracks = true
                         }
+                    } else if let pl = currentPlaylist {
+                        Menu {
+                            Button("Delete Playlist Only (Keep Songs)", role: .destructive) {
+                                app.deletePlaylist(id: pl.id)
+                            }
+                            if !pl.memberDBIDs.isEmpty {
+                                Button("Delete Playlist & \(pl.memberDBIDs.count) Song(s) on iPod…", role: .destructive) {
+                                    app.confirmDeletePlaylistWithSongs = pl
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("Delete Playlist…")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .foregroundStyle(AppTheme.coralDanger)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7.5)
+                            .background(Capsule().fill(AppTheme.coralDanger.opacity(0.12)))
+                            .overlay(Capsule().strokeBorder(AppTheme.coralDanger.opacity(0.32), lineWidth: 0.8))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
                     }
 
                     Spacer()
@@ -1094,9 +1096,14 @@ private struct PlaylistTreeRow: View {
             if !node.isUnsortedBucket {
                 Divider()
                 Button("Rename Playlist…") { onRenamePlaylist() }
-                Button("Delete Playlist (Keep Songs on iPod)", role: .destructive) { onDeletePlaylistOnly() }
+                Button("Delete Playlist (Keep Songs)", role: .destructive) { onDeletePlaylistOnly() }
                 if !node.tracks.isEmpty {
-                    Button("Delete Playlist & Its Songs from iPod…", role: .destructive) { onDeletePlaylistAndSongs() }
+                    Button("Delete Playlist & Songs on iPod…", role: .destructive) { onDeletePlaylistAndSongs() }
+                }
+            } else if !node.tracks.isEmpty {
+                Divider()
+                Button("Delete All \(node.tracks.count) Unsorted Songs on iPod…", role: .destructive) {
+                    onDeletePlaylistAndSongs()
                 }
             }
         }

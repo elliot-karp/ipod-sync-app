@@ -250,8 +250,13 @@ struct SidebarView: View {
                                     app.exportTracksToMac(tracks, singlePlaylistName: pl.name)
                                 }
                                 Divider()
-                                Button("Delete Playlist", role: .destructive) {
+                                Button("Delete Playlist (Keep Songs)", role: .destructive) {
                                     app.deletePlaylist(id: pl.id)
+                                }
+                                if !pl.memberDBIDs.isEmpty {
+                                    Button("Delete Playlist & Songs on iPod…", role: .destructive) {
+                                        app.confirmDeletePlaylistWithSongs = pl
+                                    }
                                 }
                             }
                         }

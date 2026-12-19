@@ -104,6 +104,32 @@ private struct MainWindowInnerView: View {
                 app.renamePlaylist(id: target.id, newName: newName)
             }
         }
+        .confirmationDialog(
+            "Delete “\(app.confirmDeletePlaylistWithSongs?.name ?? "")” and permanently delete its \(app.confirmDeletePlaylistWithSongs?.memberDBIDs.count ?? 0) song(s) from the iPod?",
+            isPresented: Binding(
+                get: { app.confirmDeletePlaylistWithSongs != nil },
+                set: { if !$0 { app.confirmDeletePlaylistWithSongs = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete Playlist & Songs from iPod", role: .destructive) {
+                if let target = app.confirmDeletePlaylistWithSongs {
+                    app.confirmDeletePlaylistWithSongs = nil
+                    app.deletePlaylistAndTracks(id: target.id)
+                }
+            }
+            Button("Delete Playlist Only (Keep Songs)") {
+                if let target = app.confirmDeletePlaylistWithSongs {
+                    app.confirmDeletePlaylistWithSongs = nil
+                    app.deletePlaylist(id: target.id)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                app.confirmDeletePlaylistWithSongs = nil
+            }
+        } message: {
+            Text("Removes the playlist and deletes its audio files off the iPod drive.")
+        }
     }
 
     @ViewBuilder
