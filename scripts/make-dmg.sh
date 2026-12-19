@@ -23,9 +23,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "==> Staging ${APP_NAME}.app and /Applications shortcut..."
+echo "==> Staging ${APP_NAME}.app, /Applications shortcut, and First-Time Open Guide..."
+GUIDE_PNG="${PROJECT_ROOT}/Resources/How to Open First Time.png"
+if [[ ! -f "${GUIDE_PNG}" && -f "${SCRIPT_DIR}/make-open-guide.swift" ]]; then
+    swift "${SCRIPT_DIR}/make-open-guide.swift" "${GUIDE_PNG}"
+fi
 ditto "${APP_BUNDLE}" "${STAGING_DIR}/${APP_NAME}.app"
 ln -s /Applications "${STAGING_DIR}/Applications"
+if [[ -f "${GUIDE_PNG}" ]]; then
+    cp "${GUIDE_PNG}" "${STAGING_DIR}/How to Open First Time.png"
+fi
 xattr -cr "${STAGING_DIR}/${APP_NAME}.app" 2>/dev/null || true
 
 rm -f "${DMG_PATH}"

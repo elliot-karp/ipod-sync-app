@@ -34,10 +34,9 @@ A native, self-contained macOS SwiftUI application (`iPod Sync.app`) and CLI (`i
 
 1. Download **`iPod Sync.dmg`** from the [**Latest Release**](https://github.com/elliot-karp/ipod-sync-app/releases/latest).
 2. Drag **iPod Sync** into **Applications**.
-3. If macOS Gatekeeper prompts on first launch (unsigned ad-hoc build), choose **System Settings -> Privacy & Security -> Open Anyway**, or run once:
-   ```bash
-   xattr -dr com.apple.quarantine "/Applications/iPod Sync.app"
-   ```
+3. On first launch, if macOS says *“iPod Sync” Not Opened*, click **Done**, then open **System Settings → Privacy & Security → Open Anyway** (only needed once — future updates install automatically inside the app):
+
+![How to Open First Time](Resources/How%20to%20Open%20First%20Time.png)
 
 ---
 
