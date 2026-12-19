@@ -499,10 +499,6 @@ private struct IPodDetailInnerView: View {
                             app.selection = .spotifyPlaylist(first.id)
                         }
                     }
-
-                    GlassActionButton(title: "Try Simulated 4th Gen", icon: "sparkles") {
-                        app.attachSimulated4thGen()
-                    }
                 }
             }
             .padding(36)
@@ -559,7 +555,7 @@ private struct IPodDetailInnerView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             RetroLCDStatusPill(
-                                text: device?.isSimulated == true ? "SIMULATED 4G • Q21" : "4TH GEN • READY"
+                                text: "4TH GEN • READY"
                             )
 
                             if currentPlaylist != nil {

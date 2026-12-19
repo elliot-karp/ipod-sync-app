@@ -56,7 +56,7 @@ struct SidebarView: View {
                                 .lineLimit(1)
                         }
 
-                        Text(device.isSimulated ? "Simulated 4th Gen" : device.generation.displayName)
+                        Text(device.generation.displayName)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(AppTheme.textSecondary)
                             .lineLimit(1)

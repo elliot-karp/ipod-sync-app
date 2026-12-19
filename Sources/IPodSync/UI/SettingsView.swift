@@ -155,7 +155,7 @@ struct SettingsOverlayModal: View {
                     title: dev.displayName,
                     subtitle: [dev.generation.displayName, dev.modelNumberString].compactMap { $0 }.joined(separator: " · ")
                 ) {
-                    statusTag(dev.isSimulated ? "Simulated" : "Connected", tint: AppTheme.emeraldSoft)
+                    statusTag("Connected", tint: AppTheme.emeraldSoft)
                 }
 
                 rowDivider
@@ -191,10 +191,8 @@ struct SettingsOverlayModal: View {
             }
         } else {
             groupedBox {
-                settingRow(title: "No iPod Connected", subtitle: nil) {
-                    compactButton("Simulate 4th Gen") {
-                        app.attachSimulated4thGen()
-                    }
+                settingRow(title: "No iPod Connected", subtitle: "Plug in over 30-pin USB") {
+                    EmptyView()
                 }
             }
         }

@@ -131,16 +131,8 @@ final class AppCoordinator: ObservableObject {
 
     init() {
         let args = CommandLine.arguments
-        var simURL: URL?
-        if let idx = args.firstIndex(of: "--simulated-ipod"), idx + 1 < args.count {
-            let folder = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
-            if !FileManager.default.fileExists(atPath: folder.appendingPathComponent("iPod_Control").path) {
-                _ = try? DeviceMonitor.createSimulated4thGen(at: folder, volumeName: "Sister's iPod")
-            }
-            simURL = folder
-        }
         self.demoSpotifyMode = args.contains("--demo-spotify")
-        self.deviceMonitor = DeviceMonitor(simulatedFolderURL: simURL, startObservingWorkspace: true)
+        self.deviceMonitor = DeviceMonitor(simulatedFolderURL: nil, startObservingWorkspace: true)
 
         deviceMonitor.$activeDevice
             .receive(on: RunLoop.main)
@@ -200,21 +192,6 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    func attachSimulated4thGen() {
-        let simFolder = FileManager.default.temporaryDirectory.appendingPathComponent("ipod-sync-sim4g", isDirectory: true)
-        do {
-            if !FileManager.default.fileExists(atPath: simFolder.appendingPathComponent("iPod_Control").path) {
-                _ = try DeviceMonitor.createSimulated4thGen(at: simFolder, volumeName: "Sister's iPod")
-            }
-            deviceMonitor.simulatedFolderURL = simFolder
-            deviceMonitor.rescanSynchronously()
-            selection = .ipodAllSongs
-            showToast("Attached simulated 128 GB iPod 4th Gen", kind: .success)
-        } catch {
-            showToast("Failed to create simulated iPod: \(error.localizedDescription)", kind: .error)
-        }
-    }
-
     func playIPodTrack(_ track: IPodTrack, in queue: [IPodTrack]) {
         guard let device = activeDevice else { return }
         player.play(track: track, in: queue, mountPoint: device.mountPoint) { [weak self] errMsg in
@@ -239,12 +216,6 @@ final class AppCoordinator: ObservableObject {
             return
         }
         player.stop()
-        if device.isSimulated {
-            deviceMonitor.simulatedFolderURL = nil
-            deviceMonitor.rescanSynchronously()
-            showToast("Disconnected simulated iPod", kind: .info)
-            return
-        }
         Task {
             do {
                 try await deviceMonitor.eject(device)

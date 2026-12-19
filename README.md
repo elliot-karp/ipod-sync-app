@@ -74,9 +74,7 @@ swift test
 
 # Build release .app and .dmg -> build/iPod Sync.app & build/iPod Sync.dmg
 ./scripts/make-dmg.sh
-
-# Launch with a simulated 128 GB 4th Gen iPod for UI testing without hardware
-open -n "build/iPod Sync.app" --args --simulated-ipod /tmp/sim-ipod-4g
+open "build/iPod Sync.app"
 ```
 
 ---
