@@ -123,7 +123,7 @@ struct SidebarView: View {
                         Text("No iPod Connected")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(AppTheme.textPrimary)
-                        Text("Plug in your 4th Gen via USB to sync music")
+                        Text("Plug in an iPod to get started")
                             .font(.system(size: 11))
                             .foregroundStyle(AppTheme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)

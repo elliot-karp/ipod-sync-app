@@ -477,16 +477,16 @@ private struct IPodDetailInnerView: View {
                 IPod4GArtworkView(isConnected: true, isSyncing: false, scale: 1.55)
 
                 VStack(spacing: 8) {
-                    Text("Plug In Your iPod 4th Gen")
-                        .font(.system(size: 25, weight: .bold))
+                    Text("Plug in an iPod to get started")
+                        .font(.system(size: 24, weight: .bold))
                         .foregroundStyle(AppTheme.textPrimary)
 
-                    Text("Connect via 30-pin USB to view & play everything on the iPod,\nback up existing music to your Mac, or sync playlists directly from Spotify.")
+                    Text("Connect over 30-pin USB to play songs, back up to your Mac, or sync from Spotify.")
                         .font(.system(size: 13.5))
                         .foregroundStyle(AppTheme.textSecondary)
                         .multilineTextAlignment(.center)
                         .lineSpacing(3)
-                        .frame(maxWidth: 460)
+                        .frame(maxWidth: 440)
                 }
 
                 HStack(spacing: 12) {
