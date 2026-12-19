@@ -544,6 +544,201 @@ public final class IPodLibraryStore: @unchecked Sendable {
         return IPodLibrarySnapshot(tracks: committed.tracks, playlists: committed.playlists, meta: meta)
     }
 
+    /// Removes every playlist and track on the iPod EXCEPT the specified playlist IDs and their member tracks.
+    @discardableResult
+    public func keepOnlyPlaylists(ids keepIDs: Set<UInt64>) throws -> (removedPlaylists: Int, removedTracks: Int, snapshot: IPodLibrarySnapshot) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var (db, meta, _) = try loadInternal()
+        let matchedPlaylists = db.playlists.filter { !$0.isMaster && keepIDs.contains($0.id) }
+        guard matchedPlaylists.count == keepIDs.count else {
+            throw IPodDBError.io("One or more specified playlist IDs were not found on \(device.displayName); aborting cleanup.")
+        }
+
+        let keptTrackIDs = Set(matchedPlaylists.flatMap(\.memberDBIDs))
+        let playlistsBefore = db.playlists.filter { !$0.isMaster }.count
+
+        // 1. Prune all non-master playlists except `keepIDs`
+        db.playlists.removeAll { !$0.isMaster && !keepIDs.contains($0.id) }
+        meta.spotifyPlaylistToID = meta.spotifyPlaylistToID.filter { keepIDs.contains($0.value) }
+
+        // 2. Delete all tracks not in `keptTrackIDs`
+        let fm = FileManager.default
+        let toRemove = db.tracks.filter { !keptTrackIDs.contains($0.dbid) }
+        for track in toRemove {
+            if let fileURL = track.fileURL(mountPoint: device.mountPoint),
+               fm.fileExists(atPath: fileURL.path) {
+                try? fm.removeItem(at: fileURL)
+            }
+        }
+
+        db.tracks.removeAll { !keptTrackIDs.contains($0.dbid) }
+        for i in db.playlists.indices where db.playlists[i].isMaster {
+            db.playlists[i].memberDBIDs = db.tracks.map(\.dbid)
+        }
+        meta.spotifyTrackToDBID = meta.spotifyTrackToDBID.filter { keptTrackIDs.contains($0.value) }
+        meta.lastSyncedAt = Date()
+
+        let committed = try commitDatabaseAndMeta(db: db, meta: meta)
+        let snap = IPodLibrarySnapshot(tracks: committed.tracks, playlists: committed.playlists, meta: meta)
+        return (playlistsBefore - matchedPlaylists.count, toRemove.count, snap)
+    }
+
+    /// Converts all non-podcast `.m4a` tracks on the iPod in-place to `192 kbps` CBR `44.1 kHz` LAME `.mp3`
+    /// (encoding on local Mac SSD in parallel first to avoid thrashing mechanical iPod drives, preserving all `dbid`s and playlists).
+    @discardableResult
+    public func migrateM4ATracksToMP3(ffmpegURL: URL, mp3CacheDir: URL? = nil) throws -> (convertedCount: Int, snapshot: IPodLibrarySnapshot) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var (db, meta, _) = try loadInternal()
+        let fm = FileManager.default
+
+        let targetIndices = db.tracks.indices.filter { idx in
+            let t = db.tracks[idx]
+            return !t.isPodcast && t.ipodPath.lowercased().hasSuffix(".m4a")
+        }
+        guard !targetIndices.isEmpty else {
+            return (0, IPodLibrarySnapshot(tracks: db.tracks, playlists: db.playlists, meta: meta))
+        }
+
+        let stageDir = fm.temporaryDirectory.appendingPathComponent("ipodsync-mp3-mig-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: stageDir) }
+
+        if let mp3CacheDir {
+            try? fm.createDirectory(at: mp3CacheDir, withIntermediateDirectories: true)
+        }
+
+        struct Job {
+            let trackIndex: Int
+            let dbid: UInt64
+            let srcURL: URL
+            let stagedMP3: URL
+            let track: IPodTrack
+        }
+
+        var jobs: [Job] = []
+        for idx in targetIndices {
+            let t = db.tracks[idx]
+            if let src = t.fileURL(mountPoint: device.mountPoint), fm.fileExists(atPath: src.path) {
+                let staged = stageDir.appendingPathComponent("\(t.dbid).mp3")
+                jobs.append(Job(trackIndex: idx, dbid: t.dbid, srcURL: src, stagedMP3: staged, track: t))
+            }
+        }
+
+        // Encode in parallel on Mac CPU/SSD (8 workers at a time)
+        let errLock = NSLock()
+        var firstError: Error?
+        let sem = DispatchSemaphore(value: 8)
+        let group = DispatchGroup()
+
+        for job in jobs {
+            sem.wait()
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer {
+                    sem.signal()
+                    group.leave()
+                }
+                var args: [String] = [
+                    "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", job.srcURL.path,
+                    "-vn",
+                    "-af", "volume=-1.5dB",
+                    "-c:a", "libmp3lame", "-b:a", "192k", "-q:a", "0",
+                    "-ar", "44100", "-ac", "2", "-id3v2_version", "3"
+                ]
+                if let title = job.track.title { args += ["-metadata", "title=\(title)"] }
+                if let artist = job.track.artist { args += ["-metadata", "artist=\(artist)"] }
+                if let album = job.track.album { args += ["-metadata", "album=\(album)"] }
+                if let albumArtist = job.track.albumArtist { args += ["-metadata", "album_artist=\(albumArtist)"] }
+                if job.track.trackNumber > 0 { args += ["-metadata", "track=\(job.track.trackNumber)"] }
+                if job.track.year > 0 { args += ["-metadata", "date=\(job.track.year)"] }
+                args += ["-f", "mp3", job.stagedMP3.path]
+
+                do {
+                    let res = try LocalAudioProber.runProcess(executableURL: ffmpegURL, arguments: args)
+                    if res.exitCode != 0 {
+                        errLock.lock()
+                        if firstError == nil {
+                            firstError = IPodDBError.io("ffmpeg failed for \(job.track.title ?? "track"): \(res.stderr)")
+                        }
+                        errLock.unlock()
+                    }
+                } catch {
+                    errLock.lock()
+                    if firstError == nil { firstError = error }
+                    errLock.unlock()
+                }
+            }
+        }
+        group.wait()
+
+        if let err = firstError {
+            throw err
+        }
+
+        // Reverse lookup dbid -> spotifyTrackID so we populate SpotifyMP3Cache too
+        var spotifyIDByDBID: [UInt64: String] = [:]
+        for (spID, dbid) in meta.spotifyTrackToDBID {
+            spotifyIDByDBID[dbid] = spID
+        }
+
+        let mp3Type = IPodFileType.info(forExtension: "mp3", isLossless: false)
+        var convertedCount = 0
+
+        // Sequentially write onto the iPod volume (kind to mechanical HDDs!) and update track descriptors in place
+        for job in jobs {
+            guard fm.fileExists(atPath: job.stagedMP3.path) else { continue }
+            let parentDir = job.srcURL.deletingLastPathComponent()
+            let stem = job.srcURL.deletingPathExtension().lastPathComponent
+            var destMP3 = parentDir.appendingPathComponent("\(stem).mp3")
+            if fm.fileExists(atPath: destMP3.path) {
+                destMP3 = parentDir.appendingPathComponent("\(stem)M.mp3")
+            }
+
+            try fm.copyItem(at: job.stagedMP3, to: destMP3)
+            let newSize = (try? destMP3.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            guard newSize > 1024 else {
+                try? fm.removeItem(at: destMP3)
+                continue
+            }
+
+            // Cache converted MP3 on Mac if linked to Spotify
+            if let cacheDir = mp3CacheDir, let spID = spotifyIDByDBID[job.dbid] {
+                let cacheDest = cacheDir.appendingPathComponent("\(spID).mp3")
+                if !fm.fileExists(atPath: cacheDest.path) {
+                    try? fm.copyItem(at: job.stagedMP3, to: cacheDest)
+                }
+            }
+
+            // Remove old .m4a file from iPod
+            try? fm.removeItem(at: job.srcURL)
+
+            // Update colon-separated ipodPath & MP3 filetype fields while keeping dbid untouched!
+            let folderName = parentDir.lastPathComponent
+            db.tracks[job.trackIndex].ipodPath = ":iPod_Control:Music:\(folderName):\(destMP3.lastPathComponent)"
+            db.tracks[job.trackIndex].fileSize = UInt32(clamping: newSize)
+            db.tracks[job.trackIndex].bitrate = 192
+            db.tracks[job.trackIndex].sampleRate = 44100
+            db.tracks[job.trackIndex].filetypeDescription = mp3Type.description
+            db.tracks[job.trackIndex].filetypeMarker = mp3Type.marker
+            db.tracks[job.trackIndex].type1 = 0
+            db.tracks[job.trackIndex].type2 = mp3Type.type2
+            db.tracks[job.trackIndex].unk144 = mp3Type.unk144
+            db.tracks[job.trackIndex].unk126 = mp3Type.unk126
+            db.tracks[job.trackIndex].timeModified = Date()
+            convertedCount += 1
+        }
+
+        meta.lastSyncedAt = Date()
+        let committed = try commitDatabaseAndMeta(db: db, meta: meta)
+        let snap = IPodLibrarySnapshot(tracks: committed.tracks, playlists: committed.playlists, meta: meta)
+        return (convertedCount, snap)
+    }
+
     // MARK: - Safe Eject
 
     /// Safely ejects a mounted iPod via `/usr/sbin/diskutil eject <mountPath>` when mounted under `/Volumes/`.

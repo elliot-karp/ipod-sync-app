@@ -304,7 +304,7 @@ private struct SyncQueueRow: View {
                         .foregroundStyle(AppTheme.emeraldSoft)
                 }
             case .tagging:
-                Text("M4A…")
+                Text("MP3…")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(AppTheme.emeraldSoft)
             case .completed:

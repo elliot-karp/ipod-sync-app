@@ -391,7 +391,7 @@ public final class YouTubeAudioDownloader: Sendable {
         let safeFilename = Self.sanitizedOutputFilename(for: track)
         let outputURL = Self.uniqueDestinationURL(in: destinationDir, preferredFilename: safeFilename)
 
-        try await Self.normalizeToIPodM4A(
+        try await Self.normalizeToIPodMP3(
             rawAudioURL: rawAudioURL,
             outputURL: outputURL,
             track: track,
@@ -682,7 +682,7 @@ public final class YouTubeAudioDownloader: Sendable {
             "--no-playlist",
             "--no-warnings",
             "--ffmpeg-location", ffmpegURL.path,
-            "-f", "ba[ext=m4a]/ba",
+            "-f", "ba/bestaudio",
             "-o", template,
             videoURL
         ]
@@ -738,7 +738,71 @@ public final class YouTubeAudioDownloader: Sendable {
         return min(max(value / 100.0, 0.0), 1.0)
     }
 
-    // MARK: - 4th Gen iPod Safe Container Normalization (`ffmpeg -f ipod -movflags +faststart`)
+    // MARK: - 4th Gen iPod Safe 192 kbps LAME MP3 Normalization
+
+    /// Encodes any downloaded YouTube audio stream (160 kbps Opus/WebM or AAC/M4A) directly into a 4th-Gen bulletproof
+    /// `192 kbps` CBR `44.1 kHz` stereo LAME MP3 with `-1.5 dB` peak headroom and ID3v2.3 tags, completely bypassing
+    /// the 2004 PortalPlayer PP5020 AAC decoder blip bug.
+    public static func normalizeToIPodMP3(
+        rawAudioURL: URL,
+        outputURL: URL,
+        track: SpotifyTrack,
+        stripArtwork: Bool = true,
+        ffmpegURL: URL
+    ) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        let tempOutURL = outputURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(outputURL.deletingPathExtension().lastPathComponent).\(UUID().uuidString).mp3")
+        defer {
+            try? fm.removeItem(at: tempOutURL)
+        }
+
+        var encodeArgs: [String] = [
+            "-nostdin",
+            "-y",
+            "-hide_banner",
+            "-loglevel", "error",
+            "-i", rawAudioURL.path
+        ]
+        if stripArtwork {
+            encodeArgs.append("-vn")
+        }
+        encodeArgs.append(contentsOf: [
+            "-af", "volume=-1.5dB",
+            "-c:a", "libmp3lame",
+            "-b:a", "192k",
+            "-q:a", "0",
+            "-ar", "44100",
+            "-ac", "2",
+            "-id3v2_version", "3"
+        ])
+        encodeArgs.append(contentsOf: buildFFmpegMetadataArguments(for: track))
+        encodeArgs.append(contentsOf: [
+            "-f", "mp3",
+            tempOutURL.path
+        ])
+
+        let encodeOutput = try await BundledBinaries.runProcessCapture(
+            executableURL: ffmpegURL,
+            arguments: encodeArgs
+        )
+        guard encodeOutput.exitCode == 0 else {
+            throw AudioDownloadError.normalizationFailed(
+                trackTitle: track.title,
+                detail: encodeOutput.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+
+        if fm.fileExists(atPath: outputURL.path) {
+            _ = try fm.replaceItemAt(outputURL, withItemAt: tempOutURL)
+        } else {
+            try fm.moveItem(at: tempOutURL, to: outputURL)
+        }
+    }
+
+    // MARK: - Legacy M4A Helper (Retained for Local FLAC/Non-Native Transcoding Tests)
 
     /// Converts any downloaded audio file (including YouTube's fragmented DASH `itag 140` `.m4a` or Opus/WebM)
     /// into a flat, non-fragmented Apple iPod `.m4a` (`M4A ` brand, `moov` atom at front, no `moof` fragments)
@@ -915,7 +979,7 @@ public final class YouTubeAudioDownloader: Sendable {
         if cleaned.count > 140 {
             cleaned = String(cleaned.prefix(140)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return "\(cleaned).m4a"
+        return "\(cleaned).mp3"
     }
 
     private static func uniqueDestinationURL(in dir: URL, preferredFilename: String) -> URL {

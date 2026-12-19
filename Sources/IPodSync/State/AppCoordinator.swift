@@ -951,12 +951,12 @@ final class AppCoordinator: ObservableObject {
         historicalPlaylistIntents = []
     }
 
-    private static var persistentM4ACacheDir: URL {
+    private static var persistentMP3CacheDir: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = base
             .appendingPathComponent("iPod Sync", isDirectory: true)
-            .appendingPathComponent("SpotifyM4ACache", isDirectory: true)
+            .appendingPathComponent("SpotifyMP3Cache", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -984,7 +984,7 @@ final class AppCoordinator: ObservableObject {
         }
 
         let currentSnap = self.snapshot
-        let cacheDir = Self.persistentM4ACacheDir
+        let cacheDir = Self.persistentMP3CacheDir
         var existingQueueIDs = Set(syncQueueTracks.map(\.id))
         var newlyEnqueuedCount = 0
 
@@ -1016,7 +1016,7 @@ final class AppCoordinator: ObservableObject {
                 }
             }
 
-            let cachedURL = cacheDir.appendingPathComponent("\(track.id).m4a")
+            let cachedURL = cacheDir.appendingPathComponent("\(track.id).mp3")
             if FileManager.default.fileExists(atPath: cachedURL.path) {
                 completedFileByTrackID[track.id] = cachedURL
                 if !uncommittedTrackIDs.contains(track.id) {
@@ -1121,9 +1121,9 @@ final class AppCoordinator: ObservableObject {
             activeMatchTasks[trackID] = task
         }
 
-        // 2. Fill Stage 2 Audio Download + 4th-Gen M4A Normalization slots (up to 6 parallel downloaders!)
+        // 2. Fill Stage 2 Audio Download + 4th-Gen 192 kbps MP3 Normalization slots
         let stripArtwork = !(activeDevice?.supportsArtwork ?? false)
-        let cacheDir = Self.persistentM4ACacheDir
+        let cacheDir = Self.persistentMP3CacheDir
 
         while activeDownloadTasks.count < maxConcurrentDownloaders, !pendingDownloadQueue.isEmpty {
             let (trackID, candidates) = pendingDownloadQueue.removeFirst()
@@ -1157,7 +1157,7 @@ final class AppCoordinator: ObservableObject {
 
                     if Task.isCancelled { return }
 
-                    let cachedDest = cacheDir.appendingPathComponent("\(trackID).m4a")
+                    let cachedDest = cacheDir.appendingPathComponent("\(trackID).mp3")
                     if FileManager.default.fileExists(atPath: cachedDest.path) {
                         try? FileManager.default.removeItem(at: cachedDest)
                     }

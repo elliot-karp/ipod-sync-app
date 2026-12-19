@@ -59,7 +59,7 @@ struct SpotifyConnectView: View {
                 HStack(spacing: 24) {
                     featurePill(icon: "lock.shield.fill", text: "Read-Only PKCE Login")
                     featurePill(icon: "checkmark.seal.fill", text: "Skips Songs Already on iPod")
-                    featurePill(icon: "hifispeaker.fill", text: "4th-Gen Native AAC Audio")
+                    featurePill(icon: "hifispeaker.fill", text: "4th-Gen 192 kbps MP3 Audio")
                 }
                 .padding(.top, 8)
 

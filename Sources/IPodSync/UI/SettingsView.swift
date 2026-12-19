@@ -363,7 +363,7 @@ struct SettingsOverlayModal: View {
         let appSupportRoot = BundledBinaries.defaultAppSupportBinDirectory.deletingLastPathComponent()
         let backupsDir = appSupportRoot.appendingPathComponent("Backups", isDirectory: true)
         let cacheDir = (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory)
-            .appendingPathComponent("iPod Sync/SpotifyM4ACache", isDirectory: true)
+            .appendingPathComponent("iPod Sync/SpotifyMP3Cache", isDirectory: true)
 
         groupedBox {
             pathRow(title: "iTunesDB Backups", path: backupsDir.path, buttonLabel: "Open") {

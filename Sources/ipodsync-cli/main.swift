@@ -42,6 +42,14 @@ struct IPodSyncCLI {
             try runAdd(rest, isPodcast: true)
         case "remove-track":
             try runRemoveTrack(rest)
+        case "keep-only-playlists":
+            try runKeepOnlyPlaylists(rest)
+        case "create-playlist":
+            try runCreatePlaylist(rest)
+        case "delete-playlist":
+            try runDeletePlaylist(rest)
+        case "migrate-m4a-to-mp3":
+            try runMigrateM4AToMP3(rest)
         case "organize-backup":
             try runOrganizeBackup(rest)
         case "eject":
@@ -210,6 +218,71 @@ struct IPodSyncCLI {
         let store = IPodLibraryStore(device: device)
         let snap = try store.removeTracks(dbids: ids)
         print("Removed \(ids.count) track ID(s). \(snap.tracks.count) track(s) remaining on \(device.displayName).")
+    }
+
+    private static func runKeepOnlyPlaylists(_ args: [String]) throws {
+        let parsed = try parseCommonFlags(args)
+        guard !parsed.positional.isEmpty else {
+            throw CLIError("Usage: ipodsync-cli keep-only-playlists [--ipod <path>] <playlist-id...>")
+        }
+        var keepIDs = Set<UInt64>()
+        for token in parsed.positional {
+            guard let id = UInt64(token) else {
+                throw CLIError("Invalid playlist ID '\(token)'.")
+            }
+            keepIDs.insert(id)
+        }
+        let device = try resolveDevice(explicitPath: parsed.ipodPath)
+        let store = IPodLibraryStore(device: device)
+        let outcome = try store.keepOnlyPlaylists(ids: keepIDs)
+        print("Cleaned \(device.displayName): removed \(outcome.removedPlaylists) playlist(s) and \(outcome.removedTracks) song(s).")
+        print("Remaining: \(outcome.snapshot.userPlaylists.count) playlist(s), \(outcome.snapshot.tracks.count) song(s).")
+    }
+
+    private static func runCreatePlaylist(_ args: [String]) throws {
+        let parsed = try parseCommonFlags(args)
+        guard parsed.positional.count >= 1 else {
+            throw CLIError("Usage: ipodsync-cli create-playlist [--ipod <path>] <name> [dbid...]")
+        }
+        let name = parsed.positional[0]
+        let dbids = try parsed.positional.dropFirst().map { token -> UInt64 in
+            guard let id = UInt64(token) else { throw CLIError("Invalid dbid '\(token)'") }
+            return id
+        }
+        let device = try resolveDevice(explicitPath: parsed.ipodPath)
+        let store = IPodLibraryStore(device: device)
+        let snap = try store.load()
+        if let existing = snap.userPlaylists.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            _ = try store.updatePlaylist(id: existing.id, name: name, trackDBIDs: dbids)
+            print("Updated playlist '\(name)' with \(dbids.count) track(s).")
+        } else {
+            _ = try store.createCustomPlaylist(name: name, trackDBIDs: dbids)
+            print("Created playlist '\(name)' with \(dbids.count) track(s).")
+        }
+    }
+
+    private static func runDeletePlaylist(_ args: [String]) throws {
+        let parsed = try parseCommonFlags(args)
+        guard let first = parsed.positional.first, let id = UInt64(first) else {
+            throw CLIError("Usage: ipodsync-cli delete-playlist [--ipod <path>] <playlist-id>")
+        }
+        let device = try resolveDevice(explicitPath: parsed.ipodPath)
+        let store = IPodLibraryStore(device: device)
+        _ = try store.deletePlaylist(id: id)
+        print("Deleted playlist \(id).")
+    }
+
+    private static func runMigrateM4AToMP3(_ args: [String]) throws {
+        let parsed = try parseCommonFlags(args)
+        let device = try resolveDevice(explicitPath: parsed.ipodPath)
+        guard let ffmpegURL = LocalAudioProber.locateFFmpeg() else {
+            throw CLIError("Could not locate ffmpeg binary.")
+        }
+        let cacheDir = (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory)
+            .appendingPathComponent("iPod Sync/SpotifyMP3Cache", isDirectory: true)
+        let store = IPodLibraryStore(device: device)
+        let res = try store.migrateM4ATracksToMP3(ffmpegURL: ffmpegURL, mp3CacheDir: cacheDir)
+        print("Converted \(res.convertedCount) M4A song(s) in-place to 192 kbps MP3 on \(device.displayName).")
     }
 
     private static func runEject(_ args: [String]) async throws {

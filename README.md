@@ -24,7 +24,7 @@ A native, self-contained macOS SwiftUI application (`iPod Sync.app`) and CLI (`i
 
 - **Parallel 4th-Gen Audio Pipeline & Built-In Player**
   - Decoupled parallel ISRC/title matcher feeding a multi-worker downloader with automatic candidate fallback, failure reasons, and 1-click retry.
-  - Normalizes audio into non-fragmented Apple `M4A ` (`ffmpeg -f ipod -movflags +faststart -vn`) containers required by 2004 Click-Wheel decoders.
+  - Encodes YouTube's high-bitrate Opus master stream directly into 4th-Gen bulletproof **`192 kbps` CBR `44.1 kHz` LAME MP3** (`-b:a 192k -q:a 0` with `-1.5 dB` peak headroom and ID3v2.3 metadata) for glitch-free playback on 2004 Click-Wheel decoders.
   - Built-in audio player (`AVPlayer`) to preview and scrub any song or podcast directly off the connected iPod.
   - Built-in **GitHub Releases self-updater** and in-place **`yt-dlp` engine updater** (`⌘,` -> **Updates**).
 

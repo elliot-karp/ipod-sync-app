@@ -466,6 +466,7 @@ public enum LocalAudioProber {
         let errPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = errPipe
+        process.standardInput = FileHandle.nullDevice
 
         try process.run()
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()

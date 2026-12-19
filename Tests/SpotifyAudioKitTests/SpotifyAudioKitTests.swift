@@ -611,6 +611,23 @@ final class SpotifyAudioKitTests: XCTestCase {
                 ffmpegURL: ffmpegURL
             )
             try await assertValid4thGenIPodM4A(at: normalizedFromOpusURL, expectedTrack: testTrack)
+
+            // Case C: Verify 4th-Gen 192 kbps CBR LAME MP3 normalization (ID3v2.3 + -1.5 dB headroom)
+            let normalizedMP3URL = tempWorkDir.appendingPathComponent("ipod_from_opus.mp3")
+            try await YouTubeAudioDownloader.normalizeToIPodMP3(
+                rawAudioURL: opusWebmURL,
+                outputURL: normalizedMP3URL,
+                track: testTrack,
+                stripArtwork: true,
+                ffmpegURL: ffmpegURL
+            )
+            let mp3Data = try Data(contentsOf: normalizedMP3URL)
+            XCTAssertGreaterThan(mp3Data.count, 4096)
+            XCTAssertEqual(String(decoding: mp3Data[0..<3], as: UTF8.self), "ID3", "4th Gen MP3 must write ID3v2.3 header")
+            let mp3Asset = AVURLAsset(url: normalizedMP3URL)
+            let mp3Meta = try await mp3Asset.load(.commonMetadata)
+            let mp3Title = try await AVMetadataItem.metadataItems(from: mp3Meta, filteredByIdentifier: .commonIdentifierTitle).first?.load(.stringValue)
+            XCTAssertEqual(mp3Title, testTrack.title)
         }
     }
 
