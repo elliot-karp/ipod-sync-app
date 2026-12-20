@@ -52,6 +52,8 @@ struct IPodSyncCLI {
             try runMigrateM4AToMP3(rest)
         case "organize-backup":
             try runOrganizeBackup(rest)
+        case "upgrade-backup":
+            try runUpgradeBackup(rest)
         case "eject":
             try await runEject(rest)
         default:
@@ -373,6 +375,287 @@ struct IPodSyncCLI {
             }
         }
         print("Organized \(organizedCount) backed-up track(s) into playlist subfolders inside \(destDir.path).")
+    }
+
+    /// Upgrades an existing Mac backup folder (e.g. `~/Documents/ipod-backup` with `_Original_iTunesDB/iTunesDB`)
+    /// by converting ONLY early YouTube `.m4a` tracks in specified Spotify-synced folders (`--mp3-folder <name>`)
+    /// to `192 kbps` LAME `.mp3` (leaving 100% of original iTunes `.m4a`/`.m4p`/`.mp3` files untouched!),
+    /// and generating `ipodsync-backup-manifest.json` from `_Original_iTunesDB/iTunesDB` so every original playlist
+    /// preserves its exact original track order, metadata, and counts for 1-click Restore!
+    private static func runUpgradeBackup(_ args: [String]) throws {
+        var backupPath: String?
+        var mp3Folders: [String] = []
+        var i = 0
+        while i < args.count {
+            if args[i] == "--mp3-folder" {
+                guard i + 1 < args.count else { throw CLIError("--mp3-folder requires a folder name") }
+                mp3Folders.append(args[i + 1])
+                i += 2
+            } else {
+                backupPath = args[i]
+                i += 1
+            }
+        }
+        guard let backupPath else {
+            throw CLIError("Usage: ipodsync-cli upgrade-backup <backup-folder> [--mp3-folder <name>...]")
+        }
+
+        let fm = FileManager.default
+        let backupDir = URL(fileURLWithPath: (backupPath as NSString).expandingTildeInPath).standardizedFileURL
+        guard let ffmpeg = LocalAudioProber.locateFFmpeg() else {
+            throw CLIError("Could not locate ffmpeg binary.")
+        }
+
+        // 1. Convert `.m4a` -> `192 kbps` LAME `.mp3` ONLY inside `--mp3-folder` directories
+        var convertedM4As = 0
+        for folderName in mp3Folders {
+            let folderURL = backupDir.appendingPathComponent(folderName, isDirectory: true)
+            guard fm.fileExists(atPath: folderURL.path) else { continue }
+            let entries = (try? fm.contentsOfDirectory(at: folderURL, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+            for fileURL in entries where fileURL.pathExtension.lowercased() == "m4a" {
+                let mp3URL = fileURL.deletingPathExtension().appendingPathExtension("mp3")
+                let probed = try? LocalAudioProber.probe(url: fileURL)
+                var ffArgs: [String] = [
+                    "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", fileURL.path,
+                    "-vn",
+                    "-af", "volume=-1.5dB",
+                    "-c:a", "libmp3lame", "-b:a", "192k", "-q:a", "0",
+                    "-ar", "44100", "-ac", "2", "-id3v2_version", "3"
+                ]
+                if let t = probed?.title, !t.isEmpty { ffArgs += ["-metadata", "title=\(t)"] }
+                if let a = probed?.artist, !a.isEmpty { ffArgs += ["-metadata", "artist=\(a)"] }
+                if let al = probed?.album, !al.isEmpty { ffArgs += ["-metadata", "album=\(al)"] }
+                if let aa = probed?.albumArtist, !aa.isEmpty { ffArgs += ["-metadata", "album_artist=\(aa)"] }
+                if let tn = probed?.trackNumber, tn > 0 { ffArgs += ["-metadata", "track=\(tn)"] }
+                if let yr = probed?.year, yr > 0 { ffArgs += ["-metadata", "date=\(yr)"] }
+                ffArgs += ["-f", "mp3", mp3URL.path]
+
+                let process = Process()
+                process.executableURL = ffmpeg
+                process.arguments = ffArgs
+                process.standardInput = FileHandle.nullDevice
+                process.standardOutput = FileHandle.nullDevice
+                let errPipe = Pipe()
+                process.standardError = errPipe
+                try process.run()
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                guard process.terminationStatus == 0,
+                      let sz = (try? mp3URL.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+                      sz > 1024 else {
+                    let msg = String(data: errData, encoding: .utf8) ?? ""
+                    throw CLIError("ffmpeg failed on \(fileURL.lastPathComponent): \(msg)")
+                }
+                try fm.removeItem(at: fileURL)
+                convertedM4As += 1
+            }
+        }
+        print("Converted \(convertedM4As) YouTube .m4a file(s) in \(mp3Folders) to 192 kbps MP3 (0 original Rob files touched).")
+
+        // 2. Parse `_Original_iTunesDB/iTunesDB` + index every physical audio file in `backupDir`
+        let origDBURL = backupDir.appendingPathComponent("_Original_iTunesDB/iTunesDB")
+        let origDB: ITunesDatabase? = {
+            guard fm.fileExists(atPath: origDBURL.path),
+                  let data = try? Data(contentsOf: origDBURL) else { return nil }
+            return try? ITunesDBReader(data: data).parse()
+        }()
+
+        // Index all audio files currently inside `backupDir` (keyed by folder + filename and by normalized stem)
+        var allRelativeAudioPaths: [String] = []
+        var relPathsByFolderAndBase: [String: [String]] = [:]
+        var anyRelPathByBaseStem: [String: String] = [:]
+        let basePrefix = backupDir.standardizedFileURL.path + "/"
+
+        if let enumr = fm.enumerator(at: backupDir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            for case let fileURL as URL in enumr {
+                let std = fileURL.standardizedFileURL.path
+                guard std.hasPrefix(basePrefix) else { continue }
+                let rel = String(std.dropFirst(basePrefix.count))
+                if rel.hasPrefix("_") { continue } // skip `_Original_iTunesDB`
+                guard LocalAudioProber.isSupportedAudioFile(fileURL) else { continue }
+                allRelativeAudioPaths.append(rel)
+
+                let folder = (rel as NSString).deletingLastPathComponent
+                let fileName = (rel as NSString).lastPathComponent
+                let stem = ((fileName as NSString).deletingPathExtension)
+                    .replacingOccurrences(of: #" \(\d+\)$"#, with: "", options: .regularExpression)
+                    .lowercased()
+                let folderStemKey = "\(folder.lowercased())::\(stem)"
+                relPathsByFolderAndBase[folderStemKey, default: []].append(rel)
+                if anyRelPathByBaseStem[stem] == nil {
+                    anyRelPathByBaseStem[stem] = rel
+                }
+            }
+        }
+        allRelativeAudioPaths.sort()
+
+        // Match `_Original_iTunesDB` tracks -> relative paths to preserve rich metadata + exact playlist ordering!
+        var trackMetadataByRelPath: [String: IPodTrack] = [:]
+        var chosenRelPathByOrigDBID: [UInt64: String] = [:]
+
+        if let db = origDB {
+            let origTrackByID = Dictionary(db.tracks.map { ($0.dbid, $0) }, uniquingKeysWith: { a, _ in a })
+
+            // Map each track to its primary folder
+            var primaryFoldersByDBID: [UInt64: [String]] = [:]
+            for pl in db.playlists where !pl.isMaster && !pl.isPodcasts {
+                let folder = safeBackupName(pl.name)
+                for mid in pl.memberDBIDs {
+                    primaryFoldersByDBID[mid, default: []].append(folder)
+                }
+            }
+
+            var usedForKeyCursor: [String: Int] = [:]
+            for tr in db.tracks {
+                let artist = safeBackupName(tr.artist ?? "Unknown Artist")
+                let fallbackStem = URL(fileURLWithPath: tr.ipodPath.replacingOccurrences(of: ":", with: "/")).deletingPathExtension().lastPathComponent
+                let title = safeBackupName(tr.title ?? fallbackStem)
+                let expectedStem = "\(artist) - \(title)".lowercased()
+
+                let folders = primaryFoldersByDBID[tr.dbid] ?? ["Unsorted Songs"]
+                var matchedRel: String?
+                for f in folders {
+                    let k = "\(f.lowercased())::\(expectedStem)"
+                    if let list = relPathsByFolderAndBase[k], !list.isEmpty {
+                        let cursor = usedForKeyCursor[k, default: 0]
+                        let pick = list[min(cursor, list.count - 1)]
+                        usedForKeyCursor[k] = cursor + 1
+                        matchedRel = pick
+                        break
+                    }
+                }
+                if matchedRel == nil {
+                    matchedRel = anyRelPathByBaseStem[expectedStem]
+                }
+                if let rel = matchedRel {
+                    chosenRelPathByOrigDBID[tr.dbid] = rel
+                    trackMetadataByRelPath[rel] = tr
+                }
+            }
+            _ = origTrackByID
+        }
+
+        // Build deduplicated `TrackRecord` list (deduplicating APFS hardlinks by POSIX inode so a song in 3 folders is only imported ONCE on restore!)
+        var canonicalRelByInode: [UInt64: String] = [:]
+        var canonicalRelForAnyRel: [String: String] = [:]
+        var manifestTracks: [MacBackupManifest.TrackRecord] = []
+
+        for rel in allRelativeAudioPaths {
+            let fullURL = backupDir.appendingPathComponent(rel)
+            let inode = ((try? fm.attributesOfItem(atPath: fullURL.path)[.systemFileNumber]) as? NSNumber)?.uint64Value ?? 0
+            if inode > 0, let existingCanonical = canonicalRelByInode[inode] {
+                canonicalRelForAnyRel[rel] = existingCanonical
+                continue
+            }
+            if inode > 0 {
+                canonicalRelByInode[inode] = rel
+            }
+            canonicalRelForAnyRel[rel] = rel
+
+            if let orig = trackMetadataByRelPath[rel] {
+                manifestTracks.append(
+                    MacBackupManifest.TrackRecord(
+                        relativePath: rel,
+                        title: orig.title,
+                        artist: orig.artist,
+                        album: orig.album,
+                        albumArtist: orig.albumArtist,
+                        genre: orig.genre,
+                        trackNumber: orig.trackNumber,
+                        trackCount: orig.trackCount,
+                        discNumber: orig.discNumber,
+                        year: orig.year,
+                        durationMS: orig.durationMs,
+                        isPodcast: orig.isPodcast,
+                        spotifyTrackID: nil,
+                        artworkURL: nil
+                    )
+                )
+            } else {
+                let probed = try? LocalAudioProber.probe(url: fullURL)
+                manifestTracks.append(
+                    MacBackupManifest.TrackRecord(
+                        relativePath: rel,
+                        title: probed?.title,
+                        artist: probed?.artist,
+                        album: probed?.album,
+                        albumArtist: probed?.albumArtist,
+                        genre: probed?.genre,
+                        trackNumber: probed?.trackNumber ?? 0,
+                        trackCount: probed?.trackCount ?? 0,
+                        discNumber: probed?.discNumber ?? 0,
+                        year: probed?.year ?? 0,
+                        durationMS: probed?.durationMS ?? 0,
+                        isPodcast: false,
+                        spotifyTrackID: nil,
+                        artworkURL: nil
+                    )
+                )
+            }
+        }
+
+        // Build `PlaylistRecord` list preserving exact original playlist order from `_Original_iTunesDB` (+ any extra subfolders)
+        var manifestPlaylists: [MacBackupManifest.PlaylistRecord] = []
+        var coveredFolderNamesLower = Set<String>(["unsorted songs", "podcasts", "_original_itunesdb"])
+
+        if let db = origDB {
+            for pl in db.playlists where !pl.isMaster && !pl.isPodcasts {
+                let orderedCanonical: [String] = pl.memberDBIDs.compactMap { dbid in
+                    guard let rawRel = chosenRelPathByOrigDBID[dbid] else { return nil }
+                    return canonicalRelForAnyRel[rawRel] ?? rawRel
+                }
+                if !orderedCanonical.isEmpty {
+                    manifestPlaylists.append(
+                        MacBackupManifest.PlaylistRecord(
+                            name: pl.name,
+                            linkedSpotifyPlaylistID: nil,
+                            orderedRelativePaths: orderedCanonical
+                        )
+                    )
+                    coveredFolderNamesLower.insert(safeBackupName(pl.name).lowercased())
+                }
+            }
+        }
+
+        // Also include any subfolder not in `_Original_iTunesDB` (e.g. `On spruce st.` / `🐝`)
+        let topDirs = (try? fm.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        for dir in topDirs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            let isSub = (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            guard isSub else { continue }
+            let name = dir.lastPathComponent
+            if name.hasPrefix("_") || coveredFolderNamesLower.contains(name.lowercased()) { continue }
+            let files = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? [])
+                .filter { LocalAudioProber.isSupportedAudioFile($0) }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            let orderedCanonical: [String] = files.compactMap { f in
+                let std = f.standardizedFileURL.path
+                guard std.hasPrefix(basePrefix) else { return nil }
+                let rel = String(std.dropFirst(basePrefix.count))
+                return canonicalRelForAnyRel[rel] ?? rel
+            }
+            if !orderedCanonical.isEmpty {
+                manifestPlaylists.append(
+                    MacBackupManifest.PlaylistRecord(
+                        name: name,
+                        linkedSpotifyPlaylistID: nil,
+                        orderedRelativePaths: orderedCanonical
+                    )
+                )
+            }
+        }
+
+        let sourceName = origDB?.playlists.first(where: { $0.isMaster })?.name ?? "iPod Backup"
+        let manifest = MacBackupManifest(
+            sourceIPodName: sourceName,
+            wasOffloaded: false,
+            tracks: manifestTracks,
+            playlists: manifestPlaylists
+        )
+        try manifest.save(to: backupDir)
+        print("Wrote \(MacBackupManifest.fileName) to \(backupDir.path):")
+        print("  Unique tracks indexed: \(manifestTracks.count)")
+        print("  Playlists preserved:   \(manifestPlaylists.count)")
     }
 
     // MARK: - Helpers

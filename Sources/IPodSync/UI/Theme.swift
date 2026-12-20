@@ -100,8 +100,26 @@ public enum AppTheme {
     /// Foreground on accent fill (#FDF9EC light / #000000 dark)
     public static let accentFg = dynamic(light: 0xFDF9EC, dark: 0x000000)
 
+    /// Primary pill fill (#2B251D deep espresso ink light / #EDEDED crisp off-white dark)
+    public static let pillPrimaryFill = dynamic(light: 0x2B251D, dark: 0xEDEDED)
+
+    /// Foreground on primary pill fill (#FAF4E1 warm cream light / #000000 OLED black dark)
+    public static let pillPrimaryFg = dynamic(light: 0xFAF4E1, dark: 0x000000)
+
+    /// Soft borderless secondary pill chip fill (#E5D9B5 light / #161618 dark)
+    public static let pillChipFill = dynamic(light: 0xE5D9B5, dark: 0x161618)
+
+    /// Hovered secondary pill chip fill (#DCD0A8 light / #202024 dark)
+    public static let pillChipHover = dynamic(light: 0xDCD0A8, dark: 0x202024)
+
     /// Restrained destructive / error ink (non-neon)
     public static let danger = dynamic(light: 0xA83226, dark: 0xD9534F)
+
+    /// Crisp downloaded / synced-to-iPod green ink (readable on both Sepia Parchment & OLED Black)
+    public static let statusGreen = dynamic(light: 0x1F7A3F, dark: 0x32D74B)
+
+    /// Warm amber-orange ink for downloaded-on-Mac-only (not synced to connected iPod)
+    public static let statusOrange = dynamic(light: 0xC85A17, dark: 0xFF9F0A)
 
     /// Modal backdrop scrim
     public static let modalScrim = Color(nsColor: NSColor(name: nil) { appearance in

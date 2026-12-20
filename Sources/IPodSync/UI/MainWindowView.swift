@@ -4,11 +4,6 @@ import SpotifyAudioKit
 
 struct MainWindowView: View {
     @EnvironmentObject var app: AppCoordinator
-    @ObservedObject private var player: AudioPlayerManager
-
-    init() {
-        self._player = ObservedObject(wrappedValue: AudioPlayerManager())
-    }
 
     var body: some View {
         MainWindowInnerView(player: app.player)
@@ -67,6 +62,11 @@ private struct MainWindowInnerView: View {
             ) { newName in
                 app.renamePlaylist(id: target.id, newName: newName)
             }
+        }
+        .sheet(isPresented: $app.showRestoreFromMacLibrarySheet) {
+            RestoreFromMacLibraryModal()
+                .environmentObject(app)
+                .preferredColorScheme(app.themePreference.preferredColorScheme)
         }
         .confirmationDialog(
             "Delete “\(app.confirmDeletePlaylistWithSongs?.name ?? "")” and permanently delete its \(app.confirmDeletePlaylistWithSongs?.memberDBIDs.count ?? 0) song(s) from the iPod?",
@@ -391,5 +391,194 @@ private struct PlaylistPromptModal: View {
         .padding(20)
         .frame(width: 390)
         .background(AppTheme.bgSidebar)
+    }
+}
+
+private struct RestoreFromMacLibraryModal: View {
+    @EnvironmentObject var app: AppCoordinator
+    @Environment(\.dismiss) private var dismiss
+    @State private var availablePlaylists: [MacAudioCacheStore.RestorablePlaylistSummary] = []
+    @State private var selectedNames: Set<String> = []
+    @State private var searchText: String = ""
+
+    private var filteredPlaylists: [MacAudioCacheStore.RestorablePlaylistSummary] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return availablePlaylists }
+        return availablePlaylists.filter { $0.name.lowercased().contains(q) }
+    }
+
+    private func isAlreadyOnIPod(_ item: MacAudioCacheStore.RestorablePlaylistSummary) -> Bool {
+        if let spID = item.linkedSpotifyPlaylistID,
+           let ipodID = app.snapshot.meta.spotifyPlaylistToID[spID],
+           app.snapshot.userPlaylists.contains(where: { $0.id == ipodID }) {
+            return true
+        }
+        return app.snapshot.userPlaylists.contains(where: {
+            $0.name.caseInsensitiveCompare(item.name) == .orderedSame && $0.memberDBIDs.count >= item.trackCount
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Restore from Mac Library")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text(app.macLibraryDirectory.path)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                FlatSearchField(placeholder: "Filter playlists…", text: $searchText)
+            }
+
+            if availablePlaylists.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 24))
+                        .foregroundStyle(AppTheme.textSecondary)
+                    Text("No backed-up playlists found in your Mac Library yet.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 200)
+            } else {
+                HStack(spacing: 10) {
+                    let notOnIPod = filteredPlaylists.filter { !isAlreadyOnIPod($0) }
+                    Button("Select Missing (\(notOnIPod.count))") {
+                        for item in notOnIPod {
+                            selectedNames.insert(item.name)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.accent)
+
+                    Text("·").foregroundStyle(AppTheme.textSecondary)
+
+                    Button("Select All (\(filteredPlaylists.count))") {
+                        for item in filteredPlaylists {
+                            selectedNames.insert(item.name)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+
+                    if !selectedNames.isEmpty {
+                        Text("·").foregroundStyle(AppTheme.textSecondary)
+                        Button("Clear") {
+                            selectedNames.removeAll()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AppTheme.textSecondary)
+                    }
+
+                    Spacer()
+
+                    Text("\(selectedNames.count) selected")
+                        .font(.system(size: 11.5))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 2) {
+                        ForEach(filteredPlaylists) { item in
+                            let checked = selectedNames.contains(item.name)
+                            let onIPod = isAlreadyOnIPod(item)
+                            Button {
+                                if checked {
+                                    selectedNames.remove(item.name)
+                                } else {
+                                    selectedNames.insert(item.name)
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(checked ? AppTheme.accent : AppTheme.textSecondary)
+
+                                    Text(item.name)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(AppTheme.textPrimary)
+                                        .lineLimit(1)
+
+                                    if item.linkedSpotifyPlaylistID != nil {
+                                        FlatStatusTag(text: "Spotify")
+                                    }
+
+                                    Spacer()
+
+                                    DownloadedAndIPodStatusIcons(
+                                        isDownloaded: true,
+                                        isSyncedToIPod: onIPod,
+                                        slashKnockoutColor: checked ? AppTheme.bgActive : AppTheme.bgMain,
+                                        iconSize: 11.5
+                                    )
+
+                                    Text("\(item.trackCount)")
+                                        .font(.system(size: 11.5))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                        .frame(width: 36, alignment: .trailing)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(checked ? AppTheme.bgActive : AppTheme.bgMain)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(AppTheme.border, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2)
+                }
+                .frame(height: 300)
+            }
+
+            HStack {
+                Button("Choose Another Folder…") {
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        app.promptAndRestoreFromMacBackup()
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(AppTheme.textSecondary)
+
+                Spacer()
+
+                SecondaryActionButton(title: "Cancel") {
+                    dismiss()
+                }
+
+                PrimaryActionButton(
+                    title: selectedNames.isEmpty ? "Restore Selected" : "Restore \(selectedNames.count) Playlist\(selectedNames.count == 1 ? "" : "s")",
+                    icon: "arrow.down.to.line",
+                    isDisabled: selectedNames.isEmpty
+                ) {
+                    let chosen = selectedNames
+                    dismiss()
+                    app.restorePlaylistsFromUnifiedMacLibrary(chosen)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+        .background(AppTheme.bgSidebar)
+        .onAppear {
+            availablePlaylists = MacAudioCacheStore.shared.availableMacPlaylists()
+        }
     }
 }

@@ -5,6 +5,7 @@ import Foundation
 public enum TrackDownloadStage: Equatable, Sendable {
     case queued
     case matching
+    case matched
     case downloading(progress: Double)
     case tagging
     case completed(fileURL: URL)
@@ -924,6 +925,10 @@ public final class YouTubeAudioDownloader: Sendable {
 
         if let year = track.releaseYear {
             args.append(contentsOf: ["-metadata", "date=\(year)"])
+        }
+
+        if !track.id.isEmpty {
+            args.append(contentsOf: ["-metadata", "comment=spotify:track:\(track.id)"])
         }
 
         return args

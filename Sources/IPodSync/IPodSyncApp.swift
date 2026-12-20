@@ -124,6 +124,18 @@ struct IPodSyncApp: App {
 
                 Divider()
 
+                Button("Restore Playlists from Mac Library…") {
+                    coordinator.openRestoreFromMacLibraryPicker()
+                }
+                .disabled(coordinator.activeDevice == nil || coordinator.activeSync != nil || coordinator.activeBackup != nil)
+
+                Button("Restore from Another Backup Folder…") {
+                    coordinator.promptAndRestoreFromMacBackup()
+                }
+                .disabled(coordinator.activeDevice == nil || coordinator.activeSync != nil || coordinator.activeBackup != nil)
+
+                Divider()
+
                 Button("Check for App Updates…") {
                     coordinator.openSettings(tab: .updates)
                     coordinator.checkForAppUpdatesNow()

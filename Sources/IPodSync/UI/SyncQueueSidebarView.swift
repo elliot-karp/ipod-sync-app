@@ -24,15 +24,16 @@ struct SyncQueueSidebarView: View {
     }
 
     private func stagePriority(for track: SpotifyTrack) -> Int {
-        if app.preExistingQueueIDs.contains(track.id) { return 5 }
-        guard let stage = app.perTrackStages[track.id] else { return 5 }
+        if app.preExistingQueueIDs.contains(track.id) { return 6 }
+        guard let stage = app.perTrackStages[track.id] else { return 6 }
         switch stage {
         case .tagging: return 0
         case .downloading: return 1
         case .matching: return 2
-        case .queued: return 3
-        case .failed: return 4
-        case .completed: return 5
+        case .matched: return 3
+        case .queued: return 4
+        case .failed: return 5
+        case .completed: return 6
         }
     }
 
@@ -53,12 +54,18 @@ struct SyncQueueSidebarView: View {
         }
     }
 
-    /// Waiting in queue (`.queued`)
+    /// Matched on YouTube and ready for the next free download slot, followed by `.queued`
     private var upNextTracks: [SpotifyTrack] {
         app.syncQueueTracks.filter { track in
             guard !app.preExistingQueueIDs.contains(track.id),
-                  case .queued = app.perTrackStages[track.id] else { return false }
-            return true
+                  let stage = app.perTrackStages[track.id] else { return false }
+            switch stage {
+            case .matched, .queued: return true
+            default: return false
+            }
+        }
+        .sorted { a, b in
+            stagePriority(for: a) < stagePriority(for: b)
         }
     }
 
@@ -147,26 +154,17 @@ struct SyncQueueSidebarView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
 
-                Button {
+                CircularIconActionButton(
+                    icon: .queueDrawer,
+                    tint: AppTheme.textSecondary,
+                    size: 27,
+                    iconSize: 12,
+                    helpText: "Collapse Sync Queue"
+                ) {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         app.isSyncQueuePanelExpanded = false
                     }
-                } label: {
-                    Image(systemName: "sidebar.trailing")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .frame(width: 26, height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(AppTheme.bgMain)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(AppTheme.border, lineWidth: 1)
-                        )
                 }
-                .buttonStyle(.plain)
-                .help("Collapse Sync Queue")
             }
             .padding(.horizontal, 14)
             .padding(.top, 16)
@@ -236,38 +234,37 @@ struct SyncQueueSidebarView: View {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         if !currentlySyncingTracks.isEmpty {
                             queueSectionHeader("ACTIVE NOW", count: currentlySyncingTracks.count, accent: true)
-                            ForEach(currentlySyncingTracks) { track in
-                                queueRow(for: track)
+                            ForEach(currentlySyncingTracks, id: \.id) { track in
+                                queueRow(for: track, sectionTag: "active")
                             }
                         }
 
                         if !upNextTracks.isEmpty {
                             queueSectionHeader("UP NEXT", count: upNextTracks.count)
                                 .padding(.top, currentlySyncingTracks.isEmpty ? 0 : 6)
-                            ForEach(upNextTracks) { track in
-                                queueRow(for: track)
+                            ForEach(upNextTracks, id: \.id) { track in
+                                queueRow(for: track, sectionTag: "upnext")
                             }
                         }
 
                         if !failedTracks.isEmpty {
                             queueSectionHeader("FAILED", count: failedTracks.count, isDanger: true)
                                 .padding(.top, (currentlySyncingTracks.isEmpty && upNextTracks.isEmpty) ? 0 : 6)
-                            ForEach(failedTracks) { track in
-                                queueRow(for: track)
+                            ForEach(failedTracks, id: \.id) { track in
+                                queueRow(for: track, sectionTag: "failed")
                             }
                         }
 
                         if !completedTracks.isEmpty {
                             queueSectionHeader("COMPLETED", count: completedTracks.count)
                                 .padding(.top, (currentlySyncingTracks.isEmpty && upNextTracks.isEmpty && failedTracks.isEmpty) ? 0 : 8)
-                            ForEach(completedTracks) { track in
-                                queueRow(for: track)
+                            ForEach(completedTracks, id: \.id) { track in
+                                queueRow(for: track, sectionTag: "completed")
                             }
                         }
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 10)
-                    .animation(.easeInOut(duration: 0.18), value: finishedCount)
                     .themedOverlayScrollbars()
                 }
             }
@@ -276,7 +273,7 @@ struct SyncQueueSidebarView: View {
         .background(AppTheme.bgSidebar)
     }
 
-    private func queueRow(for track: SpotifyTrack) -> some View {
+    private func queueRow(for track: SpotifyTrack, sectionTag: String) -> some View {
         SyncQueueRow(
             track: track,
             wasPreExisting: app.preExistingQueueIDs.contains(track.id),
@@ -285,6 +282,7 @@ struct SyncQueueSidebarView: View {
                 app.retryFailedTrack(track.id)
             }
         )
+        .id("\(sectionTag):\(track.id)")
     }
 
     private func queueSectionHeader(_ title: String, count: Int, accent: Bool = false, isDanger: Bool = false) -> some View {
@@ -360,7 +358,11 @@ private struct SyncQueueRow: View {
 
             Spacer(minLength: 4)
 
-            trailingStatus
+            TrackSyncStatusBadge(
+                stage: stage ?? .queued,
+                isAlreadyOnIPod: wasPreExisting,
+                onRetry: onRetry
+            )
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -375,84 +377,5 @@ private struct SyncQueueRow: View {
                     lineWidth: 1
                 )
         )
-    }
-
-    @ViewBuilder
-    private var trailingStatus: some View {
-        if wasPreExisting {
-            Text("On iPod")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(AppTheme.textSecondary)
-                .lineLimit(1)
-        } else if let stage {
-            switch stage {
-            case .queued:
-                Image(systemName: "clock")
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppTheme.textSecondary)
-            case .matching:
-                HStack(spacing: 4) {
-                    ProgressView().controlSize(.mini)
-                    Text("Match")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .lineLimit(1)
-                }
-            case .downloading(let prog):
-                HStack(spacing: 5) {
-                    ZStack {
-                        Circle()
-                            .stroke(AppTheme.border, lineWidth: 2)
-                        Circle()
-                            .trim(from: 0, to: max(0.05, prog))
-                            .stroke(AppTheme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 12, height: 12)
-
-                    Text("\(Int(prog * 100))%")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.accent)
-                }
-            case .tagging:
-                Text("MP3…")
-                    .font(.system(size: 10, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(AppTheme.accent)
-            case .completed:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(AppTheme.accent)
-            case .failed(let msg):
-                Button(action: onRetry) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text("Retry")
-                            .font(.system(size: 10, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(AppTheme.danger)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(AppTheme.bgSidebar)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(AppTheme.danger.opacity(0.6), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Failed: \(msg) — Click to retry")
-            }
-        } else {
-            Image(systemName: "clock")
-                .font(.system(size: 11))
-                .foregroundStyle(AppTheme.textSecondary)
-        }
     }
 }

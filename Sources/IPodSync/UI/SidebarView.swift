@@ -322,10 +322,17 @@ struct SidebarView: View {
                                     Button("Rename Playlist…") {
                                         app.renamePlaylistTarget = pl
                                     }
-                                    Button("Back Up Playlist Songs to Mac…") {
+                                    Button("Back Up Playlist to Mac Library") {
                                         let byID = Dictionary(uniqueKeysWithValues: app.snapshot.tracks.map { ($0.dbid, $0) })
                                         let tracks = pl.memberDBIDs.compactMap { byID[$0] }
-                                        app.exportTracksToMac(tracks, singlePlaylistName: pl.name)
+                                        app.exportTracksToMac(tracks, singlePlaylistName: pl.name, singlePlaylistID: pl.id, offloadAfterBackup: false)
+                                    }
+                                    if !pl.memberDBIDs.isEmpty {
+                                        Button("Back Up & Offload Playlist from iPod") {
+                                            let byID = Dictionary(uniqueKeysWithValues: app.snapshot.tracks.map { ($0.dbid, $0) })
+                                            let tracks = pl.memberDBIDs.compactMap { byID[$0] }
+                                            app.exportTracksToMac(tracks, singlePlaylistName: pl.name, singlePlaylistID: pl.id, offloadAfterBackup: true)
+                                        }
                                     }
                                     Divider()
                                     Button("Delete Playlist (Keep Songs)", role: .destructive) {
@@ -416,7 +423,7 @@ struct SidebarView: View {
                     ForEach(orderedSpotifyPlaylists) { playlist in
                         SidebarSpotifyPlaylistRow(
                             playlist: playlist,
-                            isLinkedToIPod: app.isSpotifyPlaylistLinked(playlist),
+                            syncSummary: app.syncSummary(for: playlist),
                             isSyncingNow: activeSpIDs.contains(playlist.id),
                             isSelected: app.selection == .spotifyPlaylist(playlist.id)
                         ) {
@@ -552,12 +559,18 @@ private struct SidebarNavRow: View {
 
 private struct SidebarSpotifyPlaylistRow: View {
     let playlist: SpotifyPlaylist
-    let isLinkedToIPod: Bool
+    let syncSummary: AppCoordinator.SpotifyPlaylistSyncSummary
     var isSyncingNow: Bool = false
     let isSelected: Bool
     let action: () -> Void
 
     @State private var isHovered = false
+
+    private var rowBackgroundColor: Color {
+        if isSelected { return AppTheme.bgActive }
+        if isHovered { return AppTheme.bgHover }
+        return AppTheme.bgSidebar
+    }
 
     var body: some View {
         Button(action: action) {
@@ -582,17 +595,29 @@ private struct SidebarSpotifyPlaylistRow: View {
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(AppTheme.accent)
                 } else {
-                    if isLinkedToIPod {
-                        Circle()
-                            .fill(AppTheme.accent)
-                            .frame(width: 5.5, height: 5.5)
-                            .help("Synced with iPod")
-                    }
+                    HStack(spacing: 6) {
+                        if syncSummary.isDownloadedOnMac {
+                            DownloadedAndIPodStatusIcons(
+                                isDownloaded: true,
+                                isSyncedToIPod: syncSummary.isSyncedToIPod,
+                                slashKnockoutColor: rowBackgroundColor,
+                                iconSize: 11.5,
+                                downloadHelp: "\(syncSummary.cachedOnMacCount) of \(max(1, syncSummary.totalCount)) song(s) downloaded on this Mac",
+                                ipodHelp: syncSummary.isSyncedToIPod
+                                    ? "Synced to connected iPod (\(syncSummary.onIPodCount) song(s))"
+                                    : (syncSummary.onIPodCount > 0
+                                        ? "\(syncSummary.onIPodCount) of \(syncSummary.totalCount) synced to iPod"
+                                        : "Downloaded on Mac — not synced to connected iPod yet")
+                            )
+                        }
 
-                    Text("\(playlist.trackCount)")
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.textSecondary)
+                        Text("\(playlist.trackCount)")
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .padding(.horizontal, 8)

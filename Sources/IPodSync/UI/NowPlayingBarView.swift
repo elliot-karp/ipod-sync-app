@@ -3,6 +3,7 @@ import IPodCore
 
 /// Flat, bottom-docked playback bar flush with the window edge (separated by a 1px top border).
 struct NowPlayingBarView: View {
+    @EnvironmentObject var app: AppCoordinator
     @ObservedObject var player: AudioPlayerManager
     let track: IPodTrack
 
@@ -21,25 +22,43 @@ struct NowPlayingBarView: View {
 
     var body: some View {
         HStack(spacing: 18) {
-            // 1. Track Info & Equalizer Tile
+            // 1. Track Info & Cover Art Tile (with live equalizer badge when playing)
             HStack(spacing: 11) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(AppTheme.bgMain)
-                        .frame(width: 38, height: 38)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(AppTheme.border, lineWidth: 1)
-                        )
-
-                    AnimatedNowPlayingBars(
-                        isPlaying: player.isPlaying,
-                        color: AppTheme.accent
+                let coverURL = app.artworkURL(for: track)
+                if let coverURL {
+                    CoverThumbnail(
+                        url: coverURL,
+                        titleSeed: track.album ?? track.title ?? "",
+                        isPodcast: track.isPodcast,
+                        size: 38,
+                        cornerRadius: 6
                     )
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(AppTheme.bgMain)
+                            .frame(width: 38, height: 38)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(AppTheme.border, lineWidth: 1)
+                            )
+
+                        AnimatedNowPlayingBars(
+                            isPlaying: player.isPlaying,
+                            color: AppTheme.accent
+                        )
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
+                        if coverURL != nil {
+                            AnimatedNowPlayingBars(
+                                isPlaying: player.isPlaying,
+                                color: AppTheme.accent
+                            )
+                        }
+
                         Text(track.title ?? "Untitled")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(AppTheme.textPrimary)
@@ -59,14 +78,16 @@ struct NowPlayingBarView: View {
             .frame(width: 248, alignment: .leading)
 
             // 2. Transport Controls & Flat Scrubber
-            VStack(spacing: 5) {
-                HStack(spacing: 16) {
+            VStack(spacing: 4) {
+                HStack(spacing: 12) {
                     Button {
                         player.playPrevious()
                     } label: {
-                        Image(systemName: "backward.fill")
-                            .font(.system(size: 12, weight: .semibold))
+                        Image(systemName: "backward.end.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(AppTheme.textPrimary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Previous Track")
@@ -78,6 +99,8 @@ struct NowPlayingBarView: View {
                             Image(systemName: "gobackward.15")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(AppTheme.textSecondary)
+                                .frame(width: 26, height: 28)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("Back 15s")
@@ -88,14 +111,16 @@ struct NowPlayingBarView: View {
                     } label: {
                         ZStack {
                             Circle()
-                                .fill(AppTheme.accent)
-                                .frame(width: 28, height: 28)
+                                .fill(AppTheme.pillPrimaryFill)
+                                .frame(width: 30, height: 30)
 
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                                 .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(AppTheme.accentFg)
+                                .foregroundStyle(AppTheme.pillPrimaryFg)
                                 .offset(x: player.isPlaying ? 0 : 1)
                         }
+                        .frame(width: 34, height: 32)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("Play / Pause")
@@ -107,6 +132,8 @@ struct NowPlayingBarView: View {
                             Image(systemName: "goforward.30")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(AppTheme.textSecondary)
+                                .frame(width: 26, height: 28)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("Forward 30s")
@@ -115,11 +142,14 @@ struct NowPlayingBarView: View {
                     Button {
                         player.playNext()
                     } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(AppTheme.textPrimary)
+                        Image(systemName: "forward.end.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(player.canStepNext ? AppTheme.textPrimary : AppTheme.textSecondary.opacity(0.45))
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(!player.canStepNext)
                     .help("Next Track")
                 }
 
@@ -246,15 +276,12 @@ struct NowPlayingBarView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(AppTheme.textSecondary)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 26, height: 26)
                         .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(AppTheme.bgMain)
+                            Circle()
+                                .fill(AppTheme.pillChipFill)
                         )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(AppTheme.border, lineWidth: 1)
-                        )
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .help("Stop Playback")

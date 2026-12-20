@@ -191,6 +191,7 @@ private struct IPodDetailInnerView: View {
                                     IPodTrackRow(
                                         number: index + 1,
                                         track: track,
+                                        coverURL: app.artworkURL(for: track),
                                         isSelected: selectedDBIDs.contains(track.dbid),
                                         isNowPlaying: isNowPlayingTrack,
                                         isAudioPlaying: isNowPlayingTrack && player.isPlaying,
@@ -375,7 +376,20 @@ private struct IPodDetailInnerView: View {
                                     }
                                 }(),
                                 onExportPlaylist: {
-                                    app.exportTracksToMac(node.tracks, singlePlaylistName: node.name)
+                                    app.exportTracksToMac(
+                                        node.tracks,
+                                        singlePlaylistName: node.name,
+                                        singlePlaylistID: node.playlistID,
+                                        offloadAfterBackup: false
+                                    )
+                                },
+                                onExportAndOffloadPlaylist: {
+                                    app.exportTracksToMac(
+                                        node.tracks,
+                                        singlePlaylistName: node.name,
+                                        singlePlaylistID: node.playlistID,
+                                        offloadAfterBackup: true
+                                    )
                                 },
                                 onRenamePlaylist: {
                                     if let pid = node.playlistID,
@@ -429,6 +443,7 @@ private struct IPodDetailInnerView: View {
                                                 IPodTrackRow(
                                                     number: idx + 1,
                                                     track: track,
+                                                    coverURL: app.artworkURL(for: track),
                                                     isSelected: selectedDBIDs.contains(track.dbid),
                                                     isNowPlaying: isNowPlayingTrack,
                                                     isAudioPlaying: isNowPlayingTrack && player.isPlaying,
@@ -604,8 +619,7 @@ private struct IPodDetailInnerView: View {
                 if let firstPlayable = filteredFlatTracks.first {
                     SecondaryActionButton(
                         title: "Play",
-                        icon: "play.fill",
-                        iconTint: AppTheme.accent
+                        vectorIcon: .playTriangle
                     ) {
                         app.playIPodTrack(firstPlayable, in: filteredFlatTracks)
                     }
@@ -613,7 +627,7 @@ private struct IPodDetailInnerView: View {
 
                 SecondaryActionButton(
                     title: mode == .podcasts ? "Add Podcast" : "Add",
-                    icon: "plus",
+                    vectorIcon: .plus,
                     isDisabled: app.activeSync != nil
                 ) {
                     app.promptAndImportLocalFiles(
@@ -622,32 +636,105 @@ private struct IPodDetailInnerView: View {
                     )
                 }
 
-                if !baseTracks.isEmpty {
-                    let exportTargets = selectedDBIDs.isEmpty
-                        ? baseTracks
-                        : baseTracks.filter { selectedDBIDs.contains($0.dbid) }
-                    let backupTitle: String = {
-                        if let b = app.activeBackup {
-                            return "Backing Up \(min(b.completedCount + 1, b.totalCount))/\(b.totalCount)"
-                        }
-                        return selectedDBIDs.isEmpty
-                            ? "Backup"
-                            : "Backup (\(exportTargets.count))"
-                    }()
-                    SecondaryActionButton(
-                        title: backupTitle,
-                        icon: "square.and.arrow.down",
-                        isDisabled: app.activeBackup != nil
-                    ) {
-                        app.exportTracksToMac(exportTargets, singlePlaylistName: currentPlaylist?.name)
+                let exportTargets = selectedDBIDs.isEmpty
+                    ? baseTracks
+                    : baseTracks.filter { selectedDBIDs.contains($0.dbid) }
+                let backupTitle: String = {
+                    if let b = app.activeBackup {
+                        return "Backing Up \(min(b.completedCount + 1, b.totalCount))/\(b.totalCount)"
                     }
+                    if exportTargets.isEmpty {
+                        return "Backup / Restore"
+                    }
+                    return selectedDBIDs.isEmpty
+                        ? "Backup"
+                        : "Backup (\(exportTargets.count))"
+                }()
+                let targetScopeLabel: String = {
+                    if !selectedDBIDs.isEmpty {
+                        return "\(exportTargets.count) Selected Song\(exportTargets.count == 1 ? "" : "s")"
+                    }
+                    if let pl = currentPlaylist {
+                        return "“\(pl.name)” (\(exportTargets.count) Song\(exportTargets.count == 1 ? "" : "s"))"
+                    }
+                    return mode == .podcasts
+                        ? "\(exportTargets.count) Podcast\(exportTargets.count == 1 ? "" : "s")"
+                        : "All \(exportTargets.count) Song\(exportTargets.count == 1 ? "" : "s")"
+                }()
+
+                Menu {
+                    if !exportTargets.isEmpty {
+                        Button("Back Up \(targetScopeLabel) to Mac Library (Keep on iPod)") {
+                            app.exportTracksToMac(
+                                exportTargets,
+                                singlePlaylistName: currentPlaylist?.name,
+                                singlePlaylistID: selectedDBIDs.isEmpty ? currentPlaylist?.id : nil,
+                                offloadAfterBackup: false
+                            )
+                        }
+
+                        Button("Back Up & Offload \(targetScopeLabel) from iPod") {
+                            let explicitID = selectedDBIDs.isEmpty ? currentPlaylist?.id : nil
+                            selectedDBIDs.removeAll()
+                            app.exportTracksToMac(
+                                exportTargets,
+                                singlePlaylistName: currentPlaylist?.name,
+                                singlePlaylistID: explicitID,
+                                offloadAfterBackup: true
+                            )
+                        }
+
+                        Divider()
+                    }
+
+                    Button("Restore Playlists from Mac Library…") {
+                        app.openRestoreFromMacLibraryPicker()
+                    }
+
+                    Button("Restore from Another Folder…") {
+                        app.promptAndRestoreFromMacBackup()
+                    }
+
+                    if !exportTargets.isEmpty {
+                        Divider()
+                        Button("Export Copy to Another Folder…") {
+                            app.exportTracksToMac(
+                                exportTargets,
+                                singlePlaylistName: currentPlaylist?.name,
+                                singlePlaylistID: selectedDBIDs.isEmpty ? currentPlaylist?.id : nil,
+                                offloadAfterBackup: false,
+                                chooseCustomDestination: true
+                            )
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5.5) {
+                        CrispVectorIcon(kind: .archiveBox, color: AppTheme.textPrimary, size: 11.5)
+                        Text(backupTitle)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                        CrispVectorIcon(kind: .chevronDown, color: AppTheme.textSecondary, size: 10)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 12.5)
+                    .frame(height: 29)
+                    .background(
+                        Capsule()
+                            .fill(AppTheme.pillChipFill)
+                    )
                 }
+                .menuStyle(.borderlessButton)
+                .buttonStyle(.plain)
+                .fixedSize()
+                .disabled(app.activeBackup != nil || app.activeSync != nil)
 
                 if !selectedDBIDs.isEmpty {
                     if let pl = currentPlaylist, !isLinkedSpotifyPL {
                         SecondaryActionButton(
                             title: "Remove",
-                            icon: "minus.circle"
+                            vectorIcon: .minus
                         ) {
                             let ids = selectedDBIDs
                             selectedDBIDs.removeAll()
@@ -657,7 +744,7 @@ private struct IPodDetailInnerView: View {
 
                     SecondaryActionButton(
                         title: "Delete (\(selectedDBIDs.count))",
-                        icon: "trash",
+                        vectorIcon: .trash,
                         tint: AppTheme.danger
                     ) {
                         confirmDeleteTracks = true
@@ -673,24 +760,17 @@ private struct IPodDetailInnerView: View {
                             }
                         }
                     } label: {
-                        Label("Delete", systemImage: "trash")
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
+                        CrispVectorIcon(kind: .trash, color: AppTheme.danger, size: 12.5)
+                            .frame(width: 29, height: 29)
+                            .background(
+                                Circle()
+                                    .fill(AppTheme.pillChipFill)
+                            )
                     }
                     .menuStyle(.borderlessButton)
-                    .tint(AppTheme.danger)
-                    .foregroundStyle(AppTheme.danger)
+                    .buttonStyle(.plain)
                     .fixedSize()
-                    .padding(.horizontal, 10)
-                    .frame(height: 29)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(AppTheme.bgMain)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(AppTheme.border, lineWidth: 1)
-                    )
+                    .help("Delete Playlist")
                 }
 
                 Spacer(minLength: 6)
@@ -701,14 +781,10 @@ private struct IPodDetailInnerView: View {
                         layoutToggleSegment(title: "Playlists", target: .playlistTree)
                         layoutToggleSegment(title: "Songs", target: .flatList)
                     }
-                    .padding(2)
+                    .padding(2.5)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(AppTheme.bgMain)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(AppTheme.border, lineWidth: 1)
+                        Capsule()
+                            .fill(AppTheme.pillChipFill)
                     )
                     .fixedSize()
                 }
@@ -800,21 +876,26 @@ private struct IPodDetailInnerView: View {
                     }
                 }
             } label: {
-                Label(topButtonLabel, systemImage: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 12, weight: .semibold))
-                    .monospacedDigit()
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    CrispVectorIcon(kind: .syncArrows, color: AppTheme.pillPrimaryFg, size: 12.5)
+                    Text(topButtonLabel)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(AppTheme.pillPrimaryFg)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    CrispVectorIcon(kind: .chevronDown, color: AppTheme.pillPrimaryFg.opacity(0.78), size: 10)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 14)
+                .frame(height: 29)
+                .background(
+                    Capsule()
+                        .fill(AppTheme.pillPrimaryFill)
+                )
             }
             .menuStyle(.borderlessButton)
-            .tint(AppTheme.accentFg)
-            .foregroundStyle(AppTheme.accentFg)
+            .buttonStyle(.plain)
             .fixedSize()
-            .padding(.horizontal, 12)
-            .frame(height: 29)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(AppTheme.accent)
-            )
         }
     }
 
@@ -842,11 +923,11 @@ private struct IPodDetailInnerView: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(active ? AppTheme.textPrimary : AppTheme.textSecondary)
-                .padding(.horizontal, 9)
-                .frame(height: 23)
+                .padding(.horizontal, 11)
+                .frame(height: 24)
                 .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(active ? AppTheme.bgActive : Color.clear)
+                    Capsule()
+                        .fill(active ? AppTheme.bgMain : Color.clear)
                 )
         }
         .buttonStyle(.plain)
@@ -889,6 +970,13 @@ private struct IPodDetailInnerView: View {
                     icon: "folder.badge.plus"
                 ) {
                     app.promptAndImportLocalFiles(asPodcast: mode == .podcasts, targetPlaylistID: currentPlaylist?.id)
+                }
+
+                SecondaryActionButton(
+                    title: "Restore from Backup…",
+                    icon: "arrow.uturn.backward.circle"
+                ) {
+                    app.promptAndRestoreFromMacBackup()
                 }
 
                 if mode != .podcasts, let firstSP = app.spotifyPlaylists.first {
@@ -991,6 +1079,7 @@ private struct PlaylistTreeRow: View {
     let onSyncMirroredSpotify: (() -> Void)?
     let onSyncUpstreamName: (() -> Void)?
     let onExportPlaylist: () -> Void
+    let onExportAndOffloadPlaylist: () -> Void
     let onRenamePlaylist: () -> Void
     let onDeletePlaylistOnly: () -> Void
     let onDeletePlaylistAndSongs: () -> Void
@@ -1075,7 +1164,8 @@ private struct PlaylistTreeRow: View {
         .contextMenu {
             if !node.tracks.isEmpty {
                 Button("Play Playlist") { onPlayPlaylist() }
-                Button("Back Up Playlist Songs to Mac…") { onExportPlaylist() }
+                Button("Back Up Playlist to Mac (Keep on iPod)…") { onExportPlaylist() }
+                Button("Back Up & Offload Playlist from iPod…") { onExportAndOffloadPlaylist() }
             }
             if let onSyncMirroredSpotify {
                 Divider()
@@ -1112,6 +1202,7 @@ private struct PlaylistTreeRow: View {
 private struct IPodTrackRow: View {
     let number: Int
     let track: IPodTrack
+    let coverURL: URL?
     let isSelected: Bool
     let isNowPlaying: Bool
     let isAudioPlaying: Bool
@@ -1162,6 +1253,14 @@ private struct IPodTrackRow: View {
             }
             .buttonStyle(.plain)
             .help(isAudioPlaying ? "Pause" : "Play \(track.title ?? "Track")")
+
+            CoverThumbnail(
+                url: coverURL,
+                titleSeed: track.album ?? track.title ?? "",
+                isPodcast: track.isPodcast,
+                size: 32,
+                cornerRadius: 4
+            )
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {

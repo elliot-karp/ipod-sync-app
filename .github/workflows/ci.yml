@@ -30,25 +30,26 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-spm-
 
-      - name: Cache bundled helper binaries (yt-dlp & static ffmpeg)
+      - name: Cache bundled helper binaries (yt-dlp & standalone static ffmpeg)
         id: cache-bins
         uses: actions/cache@v4
         with:
           path: Resources/bin
-          key: macos-arm64-helper-bins-v1
+          key: macos-arm64-static-helper-bins-v2
 
-      - name: Fetch yt-dlp & static arm64 ffmpeg if not cached
+      - name: Fetch yt-dlp & standalone static arm64 ffmpeg if not cached
         if: steps.cache-bins.outputs.cache-hit != 'true'
         run: |
           mkdir -p Resources/bin
           curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o Resources/bin/yt-dlp
-          if command -v ffmpeg >/dev/null 2>&1; then
-            cp "$(command -v ffmpeg)" Resources/bin/ffmpeg
-          else
-            curl -fsSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o /tmp/ffmpeg.zip
-            unzip -o /tmp/ffmpeg.zip -d Resources/bin
-          fi
+          curl -fsSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o /tmp/ffmpeg.zip
+          unzip -o /tmp/ffmpeg.zip -d Resources/bin
           chmod +x Resources/bin/yt-dlp Resources/bin/ffmpeg
+          # Verify zero external /opt/homebrew or /usr/local dylib dependencies!
+          if otool -L Resources/bin/ffmpeg | grep -E '/opt/homebrew|/usr/local'; then
+            echo "error: ffmpeg has external non-system dylib links!" >&2
+            exit 1
+          fi
 
       - name: Ensure helper binaries are executable
         run: chmod +x Resources/bin/yt-dlp Resources/bin/ffmpeg

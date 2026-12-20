@@ -170,6 +170,10 @@ struct SpotifyPlaylistDetailView: View {
         allTracks.filter { app.isSpotifyTrackOnIPod($0) }.count
     }
 
+    private var cachedOnMacNotOnIPodCount: Int {
+        allTracks.filter { !app.isSpotifyTrackOnIPod($0) && app.isSpotifyTrackCachedOnMac($0) }.count
+    }
+
     private var missingCount: Int {
         max(0, allTracks.count - alreadyOnIPodCount)
     }
@@ -227,28 +231,30 @@ struct SpotifyPlaylistDetailView: View {
 
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 1) {
-                        let syncedIPodQueue = filteredTracks.compactMap { app.matchingIPodTrack(for: $0) }
                         let indexedFiltered = Array(filteredTracks.enumerated())
                         let syncingRows = indexedFiltered.filter { app.isSpotifyTrackActivelySyncing($0.element.id) }
                         let normalRows = indexedFiltered.filter { !app.isSpotifyTrackActivelySyncing($0.element.id) }
                         let displayRows = syncingRows + normalRows
                         let triggerThreshold = max(0, filteredTracks.count - 15)
 
-                        ForEach(displayRows, id: \.element.id) { originalIndex, track in
+                        ForEach(displayRows, id: \.offset) { originalIndex, track in
                             let matchedIPod = app.matchingIPodTrack(for: track)
-                            let isPlayingThis = matchedIPod != nil && app.player.currentTrack?.dbid == matchedIPod?.dbid
+                            let isCachedOnMac = app.isSpotifyTrackCachedOnMac(track)
+                            let isPlayingIPod = matchedIPod != nil && app.player.currentTrack?.dbid == matchedIPod?.dbid
+                            let isPlayingMacCache = matchedIPod == nil && isCachedOnMac && app.player.currentTrack?.dbid == AppCoordinator.syntheticMacPreviewDBID(for: track.id)
+                            let isPlayingThis = isPlayingIPod || isPlayingMacCache
+
                             SpotifyTrackRow(
                                 number: originalIndex + 1,
                                 track: track,
                                 isChecked: selectedTrackIDs.contains(track.id),
                                 matchedIPodTrack: matchedIPod,
+                                isCachedOnMac: isCachedOnMac,
                                 isNowPlaying: isPlayingThis,
                                 isAudioPlaying: isPlayingThis && app.player.isPlaying,
                                 downloadStage: app.perTrackStages[track.id],
                                 onPlayOnIPod: {
-                                    if let matchedIPod {
-                                        app.playIPodTrack(matchedIPod, in: syncedIPodQueue)
-                                    }
+                                    app.playSpotifyTrackLocally(track, in: filteredTracks)
                                 },
                                 onRetryTrack: {
                                     app.retryFailedTrack(track.id)
@@ -317,9 +323,11 @@ struct SpotifyPlaylistDetailView: View {
         .onChange(of: playlist.id) { _, _ in
             selectedTrackIDs.removeAll()
             searchText = ""
+            app.refreshCachedMacTrackIDs()
             app.loadTracksIfNeeded(for: playlist)
         }
         .onAppear {
+            app.refreshCachedMacTrackIDs()
             app.loadTracksIfNeeded(for: playlist)
         }
         .sheet(isPresented: $showNewCustomPlaylistPrompt) {
@@ -370,7 +378,13 @@ struct SpotifyPlaylistDetailView: View {
                             Text("·")
                             Text("\(alreadyOnIPodCount) on iPod")
                                 .monospacedDigit()
-                                .foregroundStyle(alreadyOnIPodCount > 0 ? AppTheme.accent : AppTheme.textSecondary)
+                                .foregroundStyle(alreadyOnIPodCount > 0 ? AppTheme.statusGreen : AppTheme.textSecondary)
+                        }
+                        if cachedOnMacNotOnIPodCount > 0 {
+                            Text("·")
+                            Text("\(cachedOnMacNotOnIPodCount) downloaded on Mac")
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.statusOrange)
                         }
                     }
                     .font(.system(size: 12))
@@ -384,23 +398,29 @@ struct SpotifyPlaylistDetailView: View {
                 }
             }
 
-            // Row 2: Flat Action Toolbar (Zero Wrapping)
+            // Row 2: Minimalist Capsule Pill Toolbar (Zero Wrapping)
             HStack(spacing: 8) {
                 let syncLabel: String = {
                     let verb = app.activeSync != nil ? "Queue" : "Sync"
-                    if allTracks.isEmpty { return "\(verb) Playlist" }
+                    if allTracks.isEmpty { return verb }
                     if hasMorePages {
-                        return "\(verb) All \(totalPlaylistTrackCount) Songs"
+                        return "\(verb) · \(totalPlaylistTrackCount) songs"
                     }
                     if missingCount == 0 {
-                        return app.isSpotifyPlaylistLinked(playlist) ? "Re-Sync Order" : "Mirror Playlist"
+                        return app.isSpotifyPlaylistLinked(playlist) ? "Re-Sync" : "Mirror"
                     }
-                    return "\(verb) Playlist (\(missingCount) new)"
+                    if cachedOnMacNotOnIPodCount == missingCount {
+                        return "\(verb) · \(missingCount) on Mac"
+                    }
+                    if cachedOnMacNotOnIPodCount > 0 {
+                        return "\(verb) · \(cachedOnMacNotOnIPodCount) Mac + \(missingCount - cachedOnMacNotOnIPodCount) new"
+                    }
+                    return "\(verb) · \(missingCount) new"
                 }()
 
                 PrimaryActionButton(
                     title: syncLabel,
-                    icon: app.activeSync != nil ? "text.append" : "arrow.down.to.line",
+                    vectorIcon: .syncArrows,
                     isDisabled: app.activeDevice == nil || allTracks.isEmpty
                 ) {
                     app.syncFullSpotifyPlaylist(playlist)
@@ -431,29 +451,33 @@ struct SpotifyPlaylistDetailView: View {
                             showNewCustomPlaylistPrompt = true
                         }
                     } label: {
-                        Label("Add \(chosen.count)", systemImage: "plus")
-                            .font(.system(size: 12, weight: .medium))
-                            .monospacedDigit()
-                            .lineLimit(1)
+                        HStack(spacing: 5.5) {
+                            CrispVectorIcon(kind: .plus, color: AppTheme.textPrimary, size: 11.5)
+                            Text("Add \(chosen.count)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(AppTheme.textPrimary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                            CrispVectorIcon(kind: .chevronDown, color: AppTheme.textSecondary, size: 10)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 12.5)
+                        .frame(height: 29)
+                        .background(
+                            Capsule()
+                                .fill(AppTheme.pillChipFill)
+                        )
                     }
                     .menuStyle(.borderlessButton)
-                    .tint(AppTheme.textPrimary)
-                    .foregroundStyle(AppTheme.textPrimary)
+                    .buttonStyle(.plain)
                     .fixedSize()
-                    .padding(.horizontal, 10)
-                    .frame(height: 29)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(AppTheme.bgMain)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(AppTheme.border, lineWidth: 1)
-                    )
                     .disabled(app.activeDevice == nil)
                 }
 
-                SecondaryActionButton(title: "Refresh", icon: "arrow.clockwise") {
+                CircularIconActionButton(
+                    icon: .refreshCW,
+                    helpText: "Refresh playlist from Spotify"
+                ) {
                     app.loadTracksIfNeeded(for: playlist, forceReload: true)
                 }
 
@@ -568,6 +592,7 @@ private struct SpotifyTrackRow: View {
     let track: SpotifyTrack
     let isChecked: Bool
     let matchedIPodTrack: IPodTrack?
+    let isCachedOnMac: Bool
     let isNowPlaying: Bool
     let isAudioPlaying: Bool
     let downloadStage: TrackDownloadStage?
@@ -577,6 +602,7 @@ private struct SpotifyTrackRow: View {
 
     @State private var isHovered = false
     private var isOnIPod: Bool { matchedIPodTrack != nil }
+    private var isPlayableLocally: Bool { isOnIPod || isCachedOnMac }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -588,36 +614,41 @@ private struct SpotifyTrackRow: View {
             .buttonStyle(.plain)
             .frame(width: 24)
 
-            if isOnIPod {
+            if isPlayableLocally {
                 Button(action: onPlayOnIPod) {
-                    ZStack {
+                    ZStack(alignment: .trailing) {
                         if isHovered {
                             Circle()
                                 .fill(AppTheme.accent)
                                 .frame(width: 22, height: 22)
-                            Image(systemName: isAudioPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(AppTheme.accentFg)
-                                .offset(x: isAudioPlaying ? 0 : 0.7)
+                                .overlay {
+                                    Image(systemName: isAudioPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(AppTheme.accentFg)
+                                        .offset(x: isAudioPlaying ? 0 : 0.7)
+                                }
+                                .frame(width: 26, height: 22, alignment: .trailing)
                         } else if isNowPlaying {
                             AnimatedNowPlayingBars(isPlaying: isAudioPlaying, color: AppTheme.accent)
+                                .frame(width: 26, height: 22, alignment: .trailing)
                         } else {
                             Text("\(number)")
                                 .font(.system(size: 11.5))
                                 .monospacedDigit()
                                 .foregroundStyle(AppTheme.textSecondary)
+                                .frame(width: 26, alignment: .trailing)
                         }
                     }
-                    .frame(width: 26, height: 22)
+                    .frame(width: 26, height: 22, alignment: .trailing)
                 }
                 .buttonStyle(.plain)
-                .help("Play downloaded copy from iPod")
+                .help(isOnIPod ? "Play copy on iPod" : "Play cached MP3 on Mac")
             } else {
                 Text("\(number)")
                     .font(.system(size: 11.5))
                     .monospacedDigit()
                     .foregroundStyle(AppTheme.textSecondary)
-                    .frame(width: 26, alignment: .trailing)
+                    .frame(width: 26, height: 22, alignment: .trailing)
             }
 
             CoverThumbnail(
@@ -689,62 +720,19 @@ private struct SpotifyTrackRow: View {
         .onHover { isHovered = $0 }
     }
 
-    @ViewBuilder
+    private var rowKnockoutColor: Color {
+        if isChecked || isNowPlaying { return AppTheme.bgActive }
+        if isHovered { return AppTheme.bgHover }
+        return AppTheme.bgMain
+    }
+
     private var statusCell: some View {
-        if isOnIPod {
-            OnIPodBadge()
-        } else if let stage = downloadStage {
-            switch stage {
-            case .queued:
-                Text("Queued")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(AppTheme.textSecondary)
-            case .matching:
-                HStack(spacing: 5) {
-                    ProgressView().controlSize(.mini)
-                    Text("Matching")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-            case .downloading(let p):
-                Text("\(Int(p * 100))%")
-                    .font(.system(size: 11, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(AppTheme.accent)
-            case .tagging:
-                Text("Tagging…")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(AppTheme.accent)
-            case .completed:
-                OnIPodBadge()
-            case .failed(let msg):
-                Button(action: onRetryTrack) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text("Retry")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(AppTheme.danger)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(AppTheme.bgSidebar)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(AppTheme.danger.opacity(0.6), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Failed: \(msg) — Click to retry")
-            }
-        } else {
-            Color.clear
-                .frame(height: 1)
-        }
+        TrackSyncStatusBadge(
+            stage: downloadStage,
+            isAlreadyOnIPod: isOnIPod,
+            isCachedOnMac: isCachedOnMac,
+            knockoutColor: rowKnockoutColor,
+            onRetry: onRetryTrack
+        )
     }
 }

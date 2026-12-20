@@ -4,37 +4,80 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build & publish (e.g. v1.0.5)"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  release:
-    name: Build & Publish iPod Sync.dmg
+  release-dmg:
+    name: Build & Publish Universal Ad-Hoc DMG (macOS arm64)
     runs-on: macos-15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch standalone yt-dlp & static arm64 ffmpeg
+      - name: Resolve release version & build number
+        id: meta
+        run: |
+          RAW_TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${RAW_TAG#v}"
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=${RAW_TAG}, APP_VERSION=${VERSION}, BUILD_NUMBER=${GITHUB_RUN_NUMBER}"
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-release-spm-${{ hashFiles('Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-release-spm-
+
+      - name: Fetch latest yt-dlp & standalone static arm64 ffmpeg
         run: |
           mkdir -p Resources/bin
           curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos -o Resources/bin/yt-dlp
           curl -fsSL "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o /tmp/ffmpeg.zip
           unzip -o /tmp/ffmpeg.zip -d Resources/bin
           chmod +x Resources/bin/yt-dlp Resources/bin/ffmpeg
+          if otool -L Resources/bin/ffmpeg | grep -E '/opt/homebrew|/usr/local'; then
+            echo "error: ffmpeg has external non-system dylib dependencies!" >&2
+            exit 1
+          fi
 
-      - name: Package iPod Sync.app & iPod Sync.dmg
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build universal ad-hoc signed iPod Sync.dmg
         env:
-          APP_VERSION: ${{ github.ref_name }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
+          CODESIGN_IDENTITY: "-"
           SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
         run: |
-          CLEAN_VERSION="${APP_VERSION#v}"
-          APP_VERSION="${CLEAN_VERSION}" ./scripts/make-dmg.sh
+          ./scripts/make-dmg.sh
+          codesign --verify --deep --strict "build/iPod Sync.app"
+          ls -lh "build/iPod Sync.dmg"
 
-      - name: Upload iPod Sync.dmg to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: build/iPod Sync.dmg
-          generate_release_notes: true
+      - name: Publish GitHub Release with DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          cp "build/iPod Sync.dmg" "build/iPod.Sync.dmg"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "build/iPod.Sync.dmg" --clobber
+          else
+            gh release create "${TAG}" "build/iPod.Sync.dmg" \
+              --title "iPod Sync v${VER}" \
+              --generate-notes
+          fi

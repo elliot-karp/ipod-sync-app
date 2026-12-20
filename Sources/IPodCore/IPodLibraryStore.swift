@@ -78,6 +78,7 @@ public struct TrackImportItem: Sendable, Equatable {
     public var durationMS: UInt32?
     public var isPodcast: Bool
     public var spotifyTrackID: String?
+    public var artworkURL: URL?
 
     public init(
         sourceFileURL: URL,
@@ -92,7 +93,8 @@ public struct TrackImportItem: Sendable, Equatable {
         year: UInt32? = nil,
         durationMS: UInt32? = nil,
         isPodcast: Bool = false,
-        spotifyTrackID: String? = nil
+        spotifyTrackID: String? = nil,
+        artworkURL: URL? = nil
     ) {
         self.sourceFileURL = sourceFileURL
         self.title = title
@@ -107,6 +109,7 @@ public struct TrackImportItem: Sendable, Equatable {
         self.durationMS = durationMS
         self.isPodcast = isPodcast
         self.spotifyTrackID = spotifyTrackID
+        self.artworkURL = artworkURL
     }
 }
 
@@ -234,6 +237,11 @@ public final class IPodLibraryStore: @unchecked Sendable {
                    let mappedDBID = meta.spotifyTrackToDBID[spID],
                    let existingTrack = trackByDBID[mappedDBID],
                    trackFileExists(existingTrack) {
+                    if let artStr = item.artworkURL?.absoluteString, !artStr.isEmpty,
+                       meta.artworkURLByDBID[String(mappedDBID)] != artStr {
+                        meta.artworkURLByDBID[String(mappedDBID)] = artStr
+                        metaMutated = true
+                    }
                     existingTracks.append(existingTrack)
                     allResolvedDBIDs.append(mappedDBID)
                     continue
@@ -255,6 +263,11 @@ public final class IPodLibraryStore: @unchecked Sendable {
                    trackFileExists(existingTrack) {
                     if let spID = item.spotifyTrackID, !spID.isEmpty, meta.spotifyTrackToDBID[spID] != matchedDBID {
                         meta.spotifyTrackToDBID[spID] = matchedDBID
+                        metaMutated = true
+                    }
+                    if let artStr = item.artworkURL?.absoluteString, !artStr.isEmpty,
+                       meta.artworkURLByDBID[String(matchedDBID)] != artStr {
+                        meta.artworkURLByDBID[String(matchedDBID)] = artStr
                         metaMutated = true
                     }
                     existingTracks.append(existingTrack)
@@ -350,6 +363,10 @@ public final class IPodLibraryStore: @unchecked Sendable {
                 }
                 if let spID = item.spotifyTrackID, !spID.isEmpty {
                     meta.spotifyTrackToDBID[spID] = newDBID
+                    metaMutated = true
+                }
+                if let artStr = item.artworkURL?.absoluteString, !artStr.isEmpty {
+                    meta.artworkURLByDBID[String(newDBID)] = artStr
                     metaMutated = true
                 }
 
@@ -541,10 +558,70 @@ public final class IPodLibraryStore: @unchecked Sendable {
             db.playlists[i].memberDBIDs.removeAll { dbids.contains($0) }
         }
         meta.spotifyTrackToDBID = meta.spotifyTrackToDBID.filter { !dbids.contains($0.value) }
+        for removedID in dbids { meta.artworkURLByDBID.removeValue(forKey: String(removedID)) }
         meta.lastSyncedAt = Date()
 
         let committed = try commitDatabaseAndMeta(db: db, meta: meta)
         return IPodLibrarySnapshot(tracks: committed.tracks, playlists: committed.playlists, meta: meta)
+    }
+
+    /// Offloads `dbids` from the iPod after a Mac backup completes:
+    /// - Removes the audio files + track records, and ALSO deletes `explicitPlaylistIDs` plus any user playlists
+    ///   that become completely empty because all of their songs were offloaded.
+    /// - Prunes `meta.spotifyPlaylistToID` for any offloaded playlist so it is paused from Spotify auto-syncing
+    ///   until the user restores ("onloads") that backup back onto the iPod!
+    @discardableResult
+    public func offloadBackedUpTracks(
+        dbids: Set<UInt64>,
+        explicitPlaylistIDs: Set<UInt64> = []
+    ) throws -> (removedTracks: Int, offloadedPlaylists: Int, snapshot: IPodLibrarySnapshot) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var (db, meta, dbExisted) = try loadInternal()
+        if dbids.isEmpty && explicitPlaylistIDs.isEmpty {
+            let snap = dbExisted
+                ? IPodLibrarySnapshot(tracks: db.tracks, playlists: db.playlists, meta: meta)
+                : IPodLibrarySnapshot(tracks: [], playlists: [], meta: meta)
+            return (0, 0, snap)
+        }
+
+        let fm = FileManager.default
+        let toRemove = db.tracks.filter { dbids.contains($0.dbid) }
+        for track in toRemove {
+            if let fileURL = track.fileURL(mountPoint: device.mountPoint),
+               fm.fileExists(atPath: fileURL.path) {
+                try? fm.removeItem(at: fileURL)
+            }
+        }
+
+        db.tracks.removeAll { dbids.contains($0.dbid) }
+
+        var playlistsToOffload = explicitPlaylistIDs
+        for i in db.playlists.indices {
+            let hadMembersBefore = !db.playlists[i].memberDBIDs.isEmpty
+            db.playlists[i].memberDBIDs.removeAll { dbids.contains($0) }
+            if !db.playlists[i].isMaster && !db.playlists[i].isPodcasts {
+                if hadMembersBefore && db.playlists[i].memberDBIDs.isEmpty {
+                    playlistsToOffload.insert(db.playlists[i].id)
+                }
+            }
+        }
+
+        let removedPlaylistsCount = db.playlists.filter {
+            !$0.isMaster && !$0.isPodcasts && playlistsToOffload.contains($0.id)
+        }.count
+        db.playlists.removeAll { !$0.isMaster && !$0.isPodcasts && playlistsToOffload.contains($0.id) }
+
+        // Unlink offloaded playlists from `meta.spotifyPlaylistToID` so Spotify auto-sync ignores them while offloaded!
+        meta.spotifyPlaylistToID = meta.spotifyPlaylistToID.filter { !playlistsToOffload.contains($0.value) }
+        meta.spotifyTrackToDBID = meta.spotifyTrackToDBID.filter { !dbids.contains($0.value) }
+        for removedID in dbids { meta.artworkURLByDBID.removeValue(forKey: String(removedID)) }
+        meta.lastSyncedAt = Date()
+
+        let committed = try commitDatabaseAndMeta(db: db, meta: meta)
+        let snap = IPodLibrarySnapshot(tracks: committed.tracks, playlists: committed.playlists, meta: meta)
+        return (toRemove.count, removedPlaylistsCount, snap)
     }
 
     /// Removes every playlist and track on the iPod EXCEPT the specified playlist IDs and their member tracks.
@@ -581,11 +658,316 @@ public final class IPodLibraryStore: @unchecked Sendable {
             db.playlists[i].memberDBIDs = db.tracks.map(\.dbid)
         }
         meta.spotifyTrackToDBID = meta.spotifyTrackToDBID.filter { keptTrackIDs.contains($0.value) }
+        meta.artworkURLByDBID = meta.artworkURLByDBID.filter {
+            if let id = UInt64($0.key) { return keptTrackIDs.contains(id) }
+            return false
+        }
         meta.lastSyncedAt = Date()
 
         let committed = try commitDatabaseAndMeta(db: db, meta: meta)
         let snap = IPodLibrarySnapshot(tracks: committed.tracks, playlists: committed.playlists, meta: meta)
         return (playlistsBefore - matchedPlaylists.count, toRemove.count, snap)
+    }
+
+    /// Saves discovered cover artwork URLs (`dbid -> https://i.scdn.co/...`) into `ipodsync-meta.json` atomically without rewriting `iTunesDB`.
+    @discardableResult
+    public func backfillArtworkURLs(_ mapping: [UInt64: String]) throws -> IPodLibrarySnapshot {
+        guard !mapping.isEmpty else { return try load() }
+        lock.lock()
+        defer { lock.unlock() }
+
+        var (db, meta, existed) = try loadInternal()
+        var changed = false
+        let validIDs = Set(db.tracks.map(\.dbid))
+        for (dbid, urlStr) in mapping where validIDs.contains(dbid) && !urlStr.isEmpty {
+            let key = String(dbid)
+            if meta.artworkURLByDBID[key] != urlStr {
+                meta.artworkURLByDBID[key] = urlStr
+                changed = true
+            }
+        }
+        if changed {
+            try writeMetaAtomically(meta)
+        }
+        return existed
+            ? IPodLibrarySnapshot(tracks: db.tracks, playlists: db.playlists, meta: meta)
+            : IPodLibrarySnapshot(tracks: [], playlists: [], meta: meta)
+    }
+
+    /// Writes (or removes when `enabled == false`) `iPod_Control/Artwork/ArtworkDB` + RGB565 `.ithmb` thumbnail packs
+    /// for color-screen iPods, updating each track's `hasArtwork` / `mhiiLink` pointers in `iTunesDB` atomically.
+    @discardableResult
+    public func syncColorIPodArtworkDatabase(
+        imageFileByDBID: [UInt64: URL],
+        enabled: Bool
+    ) throws -> IPodLibrarySnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var (db, meta, existed) = try loadInternal()
+        guard existed else {
+            return IPodLibrarySnapshot(tracks: [], playlists: [], meta: meta)
+        }
+
+        if enabled {
+            db.tracks = try ArtworkDBWriter.writeArtworkDatabase(
+                for: db.tracks,
+                imageFileByDBID: imageFileByDBID,
+                device: device
+            )
+        } else {
+            db.tracks = ArtworkDBWriter.removeArtworkDatabase(for: db.tracks, device: device)
+        }
+
+        let committed = try commitDatabaseAndMeta(db: db, meta: meta)
+        return IPodLibrarySnapshot(tracks: committed.tracks, playlists: committed.playlists, meta: meta)
+    }
+
+    /// Restores songs, playlists, and any linked Spotify playlist mirrors (`spotifyPlaylistToID`) from a Mac backup folder
+    /// (supports both manifest-backed folders with `ipodsync-backup-manifest.json` AND plain playlist-subfolder backups like `~/Documents/ipod-backup`!).
+    public func restoreFromMacBackup(
+        folderURL: URL,
+        knownSpotifyPlaylists: [(id: String, name: String)] = [],
+        onlyPlaylistNames: Set<String>? = nil,
+        onProgress: ((Int, Int, String) -> Void)? = nil
+    ) throws -> (addedTracks: Int, restoredPlaylists: Int, relinkedSpotifyPlaylists: Int, snapshot: IPodLibrarySnapshot) {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: folderURL.path, isDirectory: &isDir), isDir.boolValue else {
+            throw IPodDBError.io("Backup folder does not exist: \(folderURL.path)")
+        }
+
+        let normalizedFilter: Set<String>? = onlyPlaylistNames.map { Set($0.map { $0.lowercased() }) }
+
+        // Case A: Structured backup folder containing `ipodsync-backup-manifest.json`
+        if let manifest = MacBackupManifest.load(from: folderURL), !manifest.tracks.isEmpty {
+            let selectedPlaylists: [MacBackupManifest.PlaylistRecord] = {
+                guard let filter = normalizedFilter else { return manifest.playlists }
+                return manifest.playlists.filter { filter.contains($0.name.lowercased()) }
+            }()
+            let allowedRelPaths: Set<String>? = {
+                guard let filter = normalizedFilter else { return nil }
+                var rels = Set(selectedPlaylists.flatMap(\.orderedRelativePaths))
+                if filter.contains("unsorted songs") {
+                    for tr in manifest.tracks where tr.relativePath.lowercased().hasPrefix("unsorted songs/") {
+                        rels.insert(tr.relativePath)
+                    }
+                }
+                if filter.contains("podcasts") {
+                    for tr in manifest.tracks where tr.isPodcast || tr.relativePath.lowercased().hasPrefix("podcasts/") {
+                        rels.insert(tr.relativePath)
+                    }
+                }
+                return rels
+            }()
+
+            var validRecords: [MacBackupManifest.TrackRecord] = []
+            var importItems: [TrackImportItem] = []
+
+            for rec in manifest.tracks {
+                if let allowed = allowedRelPaths, !allowed.contains(rec.relativePath) {
+                    continue
+                }
+                let fileURL = folderURL.appendingPathComponent(rec.relativePath)
+                guard fm.fileExists(atPath: fileURL.path) else { continue }
+                validRecords.append(rec)
+                importItems.append(
+                    TrackImportItem(
+                        sourceFileURL: fileURL,
+                        title: rec.title,
+                        artist: rec.artist,
+                        album: rec.album,
+                        albumArtist: rec.albumArtist,
+                        genre: rec.genre,
+                        trackNumber: rec.trackNumber > 0 ? rec.trackNumber : nil,
+                        trackCount: rec.trackCount > 0 ? rec.trackCount : nil,
+                        discNumber: rec.discNumber > 0 ? rec.discNumber : nil,
+                        year: rec.year > 0 ? rec.year : nil,
+                        durationMS: rec.durationMS > 0 ? rec.durationMS : nil,
+                        isPodcast: rec.isPodcast,
+                        spotifyTrackID: rec.spotifyTrackID,
+                        artworkURL: rec.artworkURL.flatMap(URL.init(string:))
+                    )
+                )
+            }
+
+            if !importItems.isEmpty {
+                let batch = try importTracks(importItems, onProgress: onProgress)
+                var dbidByRelPath: [String: UInt64] = [:]
+                for (idx, rec) in validRecords.enumerated() where idx < batch.allResolvedDBIDs.count {
+                    dbidByRelPath[rec.relativePath] = batch.allResolvedDBIDs[idx]
+                }
+
+                var currentSnap = batch.snapshot
+                var restoredPLCount = 0
+                var relinkedCount = 0
+
+                for plRec in selectedPlaylists {
+                    let resolvedDBIDs = plRec.orderedRelativePaths.compactMap { dbidByRelPath[$0] }
+                    guard !resolvedDBIDs.isEmpty else { continue }
+
+                    let resolvedSpotifyID = plRec.linkedSpotifyPlaylistID ?? knownSpotifyPlaylists.first(where: {
+                        $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(plRec.name) == .orderedSame
+                    })?.id
+
+                    if let spID = resolvedSpotifyID, !spID.isEmpty {
+                        currentSnap = try syncSpotifyPlaylist(
+                            spotifyPlaylistID: spID,
+                            name: plRec.name,
+                            orderedTrackDBIDs: resolvedDBIDs,
+                            overwriteExistingName: true
+                        )
+                        restoredPLCount += 1
+                        relinkedCount += 1
+                    } else if let existingCustom = currentSnap.userPlaylists.first(where: {
+                        $0.name.caseInsensitiveCompare(plRec.name) == .orderedSame
+                    }) {
+                        var merged = existingCustom.memberDBIDs
+                        let existingSet = Set(merged)
+                        for id in resolvedDBIDs where !existingSet.contains(id) { merged.append(id) }
+                        currentSnap = try updatePlaylist(id: existingCustom.id, name: nil, trackDBIDs: merged)
+                        restoredPLCount += 1
+                    } else {
+                        currentSnap = try createCustomPlaylist(name: plRec.name, trackDBIDs: resolvedDBIDs)
+                        restoredPLCount += 1
+                    }
+                }
+
+                return (batch.addedTracks.count, restoredPLCount, relinkedCount, currentSnap)
+            } else if normalizedFilter == nil {
+                throw IPodDBError.io("No audio files listed in the backup manifest were found in “\(folderURL.lastPathComponent)”.")
+            }
+            // If `onlyPlaylistNames` targeted plain subfolders not listed in `manifest`, fall through to Case B folder scan!
+        }
+
+        // Case B: Legacy / plain folder backup (either `<BackupRoot>/<PlaylistName>/*.mp3` or a single `<PlaylistName>` folder directly)
+        let topEntries = (try? fm.contentsOfDirectory(at: folderURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        var playlistBuckets: [(folderName: String, files: [URL])] = []
+        var rootAudioFiles: [URL] = []
+
+        for entry in topEntries {
+            let entryName = entry.lastPathComponent
+            if entryName.hasPrefix("_") || entryName.hasPrefix(".") { continue } // e.g. `.ipodsync`, `_Original_iTunesDB`
+            let isSubDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            if isSubDir {
+                // Support the clean `Playlists/<Playlist Name>/` container directory transparently!
+                if entryName.caseInsensitiveCompare("Playlists") == .orderedSame {
+                    let nestedPlaylists = (try? fm.contentsOfDirectory(at: entry, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+                    for nested in nestedPlaylists {
+                        let nestedIsDir = (try? nested.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                        guard nestedIsDir else { continue }
+                        if let filter = normalizedFilter, !filter.contains(nested.lastPathComponent.lowercased()) {
+                            continue
+                        }
+                        var subFiles: [URL] = []
+                        if let enumr = fm.enumerator(at: nested, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                            for case let f as URL in enumr where LocalAudioProber.isSupportedAudioFile(f) {
+                                subFiles.append(f)
+                            }
+                        }
+                        subFiles.sort { $0.lastPathComponent < $1.lastPathComponent }
+                        if !subFiles.isEmpty {
+                            playlistBuckets.append((nested.lastPathComponent, subFiles))
+                        }
+                    }
+                    continue
+                }
+                if let filter = normalizedFilter, !filter.contains(entryName.lowercased()) {
+                    continue
+                }
+                var subFiles: [URL] = []
+                if let enumr = fm.enumerator(at: entry, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                    for case let f as URL in enumr where LocalAudioProber.isSupportedAudioFile(f) {
+                        subFiles.append(f)
+                    }
+                }
+                subFiles.sort { $0.lastPathComponent < $1.lastPathComponent }
+                if !subFiles.isEmpty {
+                    playlistBuckets.append((entry.lastPathComponent, subFiles))
+                }
+            } else if LocalAudioProber.isSupportedAudioFile(entry) {
+                rootAudioFiles.append(entry)
+            }
+        }
+        rootAudioFiles.sort { $0.lastPathComponent < $1.lastPathComponent }
+
+        // If the user selected a single playlist subfolder directly (only audio files inside, zero subfolders), treat folder name as the playlist!
+        let selectedSinglePlaylistFolder = playlistBuckets.isEmpty && !rootAudioFiles.isEmpty
+        if selectedSinglePlaylistFolder {
+            playlistBuckets = [(folderURL.lastPathComponent, rootAudioFiles)]
+            rootAudioFiles = []
+        }
+
+        var uniqueFiles: [URL] = []
+        var indexByStandardPath: [String: Int] = [:]
+        var importItems: [TrackImportItem] = []
+
+        func registerFile(_ url: URL, asPodcast: Bool) {
+            let key = url.standardizedFileURL.path
+            if indexByStandardPath[key] == nil {
+                indexByStandardPath[key] = uniqueFiles.count
+                uniqueFiles.append(url)
+                importItems.append(TrackImportItem(sourceFileURL: url, isPodcast: asPodcast))
+            }
+        }
+
+        for bucket in playlistBuckets {
+            let isPodBucket = bucket.folderName.caseInsensitiveCompare("Podcasts") == .orderedSame
+            for f in bucket.files { registerFile(f, asPodcast: isPodBucket) }
+        }
+        for f in rootAudioFiles {
+            registerFile(f, asPodcast: false)
+        }
+
+        guard !importItems.isEmpty else {
+            throw IPodDBError.io("No supported audio files found in “\(folderURL.lastPathComponent)”.")
+        }
+
+        let batch = try importTracks(importItems, onProgress: onProgress)
+        var currentSnap = batch.snapshot
+        var restoredPLCount = 0
+        var relinkedCount = 0
+
+        for bucket in playlistBuckets {
+            let name = bucket.folderName
+            if name.caseInsensitiveCompare("Podcasts") == .orderedSame
+                || name.caseInsensitiveCompare("Unsorted Songs") == .orderedSame {
+                continue
+            }
+            let dbids: [UInt64] = bucket.files.compactMap { f in
+                guard let idx = indexByStandardPath[f.standardizedFileURL.path],
+                      idx < batch.allResolvedDBIDs.count else { return nil }
+                return batch.allResolvedDBIDs[idx]
+            }
+            guard !dbids.isEmpty else { continue }
+
+            // Re-link automatically if a Spotify playlist matches this folder's exact name!
+            if let matchedSpotify = knownSpotifyPlaylists.first(where: {
+                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(name) == .orderedSame
+            }) {
+                currentSnap = try syncSpotifyPlaylist(
+                    spotifyPlaylistID: matchedSpotify.id,
+                    name: matchedSpotify.name,
+                    orderedTrackDBIDs: dbids,
+                    overwriteExistingName: true
+                )
+                restoredPLCount += 1
+                relinkedCount += 1
+            } else if let existingPL = currentSnap.userPlaylists.first(where: {
+                $0.name.caseInsensitiveCompare(name) == .orderedSame
+            }) {
+                var merged = existingPL.memberDBIDs
+                let set = Set(merged)
+                for id in dbids where !set.contains(id) { merged.append(id) }
+                currentSnap = try updatePlaylist(id: existingPL.id, name: nil, trackDBIDs: merged)
+                restoredPLCount += 1
+            } else {
+                currentSnap = try createCustomPlaylist(name: name, trackDBIDs: dbids)
+                restoredPLCount += 1
+            }
+        }
+
+        return (batch.addedTracks.count, restoredPLCount, relinkedCount, currentSnap)
     }
 
     /// Converts all non-podcast `.m4a` tracks on the iPod in-place to `192 kbps` CBR `44.1 kHz` LAME `.mp3`

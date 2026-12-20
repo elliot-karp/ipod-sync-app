@@ -319,6 +319,42 @@ struct SettingsOverlayModal: View {
                     let target = FileManager.default.fileExists(atPath: dev.musicDir.path) ? dev.musicDir.path : dev.controlDir.path
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: target)
                 }
+
+                rowDivider
+
+                let songCount = app.snapshot.musicTracks.count
+                let estString = AppTheme.formatBytes(app.estimatedArtworkBytesOnActiveIPod)
+                let artSubtitle: String = {
+                    if dev.supportsArtwork {
+                        return songCount > 0
+                            ? "Color screen detected · adds ~\(estString) across \(songCount) song\(songCount == 1 ? "" : "s")"
+                            : "Color screen detected · adds ~\(estString) per 100 albums"
+                    } else {
+                        return "Monochrome screen (off by default · would add ~\(estString))"
+                    }
+                }()
+
+                settingRow(
+                    title: "Sync Album Art to iPod",
+                    subtitle: artSubtitle
+                ) {
+                    HStack(spacing: 8) {
+                        if app.isSyncingColorArtworkDB {
+                            ProgressView().controlSize(.small)
+                        }
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { app.shouldSyncAlbumArtworkToIPod },
+                                set: { app.setSyncAlbumArtworkToIPod($0) }
+                            )
+                        )
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .disabled(app.activeSync != nil || app.isSyncingColorArtworkDB)
+                    }
+                }
             }
         } else {
             groupedBox {
@@ -491,20 +527,26 @@ struct SettingsOverlayModal: View {
     private var storageTabBody: some View {
         let appSupportRoot = BundledBinaries.defaultAppSupportBinDirectory.deletingLastPathComponent()
         let backupsDir = appSupportRoot.appendingPathComponent("Backups", isDirectory: true)
-        let cacheDir = (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory)
-            .appendingPathComponent("iPod Sync/SpotifyMP3Cache", isDirectory: true)
+        let libraryDir = app.macLibraryDirectory
 
         groupedBox {
-            pathRow(title: "iTunesDB Backups", path: backupsDir.path, buttonLabel: "Open") {
-                try? FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
-                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: backupsDir.path)
+            settingRow(title: "Mac Library", subtitle: libraryDir.path) {
+                HStack(spacing: 6) {
+                    compactButton("Change…") {
+                        app.chooseUnifiedMacLibraryDirectory()
+                    }
+                    compactButton("Open") {
+                        try? FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: libraryDir.path)
+                    }
+                }
             }
 
             rowDivider
 
-            pathRow(title: "Audio Cache", path: cacheDir.path, buttonLabel: "Open") {
-                try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: cacheDir.path)
+            pathRow(title: "iTunesDB Snapshots", path: backupsDir.path, buttonLabel: "Open") {
+                try? FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: backupsDir.path)
             }
         }
     }
@@ -581,20 +623,13 @@ struct SettingsOverlayModal: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(
-                    accent ? AppTheme.accentFg : (destructive ? AppTheme.danger : AppTheme.textPrimary)
+                    accent ? AppTheme.pillPrimaryFg : (destructive ? AppTheme.danger : AppTheme.textPrimary)
                 )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5.5)
                 .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(accent ? AppTheme.accent : AppTheme.bgMain)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(
-                            accent ? .clear : (destructive ? AppTheme.danger.opacity(0.6) : AppTheme.border),
-                            lineWidth: 1
-                        )
+                    Capsule()
+                        .fill(accent ? AppTheme.pillPrimaryFill : AppTheme.pillChipFill)
                 )
         }
         .buttonStyle(.plain)

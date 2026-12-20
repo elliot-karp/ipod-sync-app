@@ -283,7 +283,7 @@ public final class DeviceMonitor: ObservableObject {
         BoardHwName: iPod Q21
         ModelNumStr: M9268
         pszSerialNumber: SIM4G000040G
-        FirewireGuid: 0x000A27000277E270
+        FirewireGuid: 0x000A270000000000
         visibleBuildID: 0x03118000 (3.1.1)
         buildID: 0x03118000 (3.1.1)
         """

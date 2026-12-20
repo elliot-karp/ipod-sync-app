@@ -13,18 +13,38 @@ public struct SyncMetadataIndex: Codable, Equatable, Sendable {
     public var version: Int = 1
     public var spotifyTrackToDBID: [String: UInt64] = [:]
     public var spotifyPlaylistToID: [String: UInt64] = [:]
+    public var artworkURLByDBID: [String: String] = [:]
     public var lastSyncedAt: Date?
 
     public init(
         version: Int = 1,
         spotifyTrackToDBID: [String: UInt64] = [:],
         spotifyPlaylistToID: [String: UInt64] = [:],
+        artworkURLByDBID: [String: String] = [:],
         lastSyncedAt: Date? = nil
     ) {
         self.version = version
         self.spotifyTrackToDBID = spotifyTrackToDBID
         self.spotifyPlaylistToID = spotifyPlaylistToID
+        self.artworkURLByDBID = artworkURLByDBID
         self.lastSyncedAt = lastSyncedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case spotifyTrackToDBID
+        case spotifyPlaylistToID
+        case artworkURLByDBID
+        case lastSyncedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        self.spotifyTrackToDBID = try c.decodeIfPresent([String: UInt64].self, forKey: .spotifyTrackToDBID) ?? [:]
+        self.spotifyPlaylistToID = try c.decodeIfPresent([String: UInt64].self, forKey: .spotifyPlaylistToID) ?? [:]
+        self.artworkURLByDBID = try c.decodeIfPresent([String: String].self, forKey: .artworkURLByDBID) ?? [:]
+        self.lastSyncedAt = try c.decodeIfPresent(Date.self, forKey: .lastSyncedAt)
     }
 
     /// Normalizes text for case-insensitive, diacritic-insensitive, whitespace-collapsed deduplication.

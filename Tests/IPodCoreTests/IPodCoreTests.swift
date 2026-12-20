@@ -9,6 +9,8 @@
 
 import XCTest
 import Foundation
+import CoreGraphics
+import ImageIO
 import IPodCore
 
 final class IPodCoreTests: XCTestCase {
@@ -118,7 +120,7 @@ final class IPodCoreTests: XCTestCase {
         XCTAssertEqual(device.checksumType, .none)
         XCTAssertEqual(device.supportLevel, .full)
         XCTAssertEqual(device.serialNumber, "SIM4G000040G")
-        XCTAssertEqual(device.firewireGUID, "0x000A27000277E270")
+        XCTAssertEqual(device.firewireGUID, "0x000A270000000000")
         XCTAssertEqual(device.sysInfo["BoardHwName"], "iPod Q21")
         XCTAssertEqual(device.sysInfo["ModelNumStr"], "M9268")
         XCTAssertEqual(device.displayName, "Sister's iPod")
@@ -482,5 +484,154 @@ final class IPodCoreTests: XCTestCase {
         let monitor = DeviceMonitor(simulatedFolderURL: simIPodURL, startObservingWorkspace: false)
         XCTAssertTrue(monitor.devices.contains(where: { $0.mountPoint == simIPodURL.standardizedFileURL }))
         XCTAssertNotNil(monitor.activeDevice)
+    }
+
+    // MARK: - Test 6: Color-Screen iPod `ArtworkDB` + RGB565 `.ithmb` Deduplication & `iTunesDB` Round-Trip
+
+    func testColorIPodArtworkDBAndRGB565IthmbGeneration() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: simIPodURL, withIntermediateDirectories: true)
+        let colorDevice = IPodDevice(
+            id: "sim-color-4g",
+            mountPoint: simIPodURL,
+            volumeName: "Color iPod",
+            modelInfo: IPodModelInfo(modelNumber: "M9829", capacityGB: 20, generation: .photo),
+            generation: .photo,
+            isSimulated: true
+        )
+        XCTAssertTrue(colorDevice.supportsArtwork)
+
+        let store = IPodLibraryStore(device: colorDevice, backupRootURL: backupRootURL)
+        let t1 = try synthesizeTone(fileName: "a1.mp3", frequency: 440, title: "Inside Out", artist: "Duster", album: "Stratosphere")
+        let t2 = try synthesizeTone(fileName: "a2.mp3", frequency: 520, title: "Gold Dust", artist: "Duster", album: "Stratosphere")
+
+        let batch = try store.importTracks([
+            TrackImportItem(sourceFileURL: t1, spotifyTrackID: "sp_1", artworkURL: URL(string: "https://i.scdn.co/image/strat")),
+            TrackImportItem(sourceFileURL: t2, spotifyTrackID: "sp_2", artworkURL: URL(string: "https://i.scdn.co/image/strat"))
+        ])
+        let id1 = batch.allResolvedDBIDs[0]
+        let id2 = batch.allResolvedDBIDs[1]
+        XCTAssertEqual(batch.snapshot.meta.artworkURLByDBID[String(id1)], "https://i.scdn.co/image/strat")
+
+        // Generate a tiny test PNG cover on disk
+        let coverFile = tempRootURL.appendingPathComponent("cover.png")
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        var pixel = [UInt8](repeating: 180, count: 16 * 16 * 4)
+        let ctx = try XCTUnwrap(CGContext(
+            data: &pixel,
+            width: 16,
+            height: 16,
+            bitsPerComponent: 8,
+            bytesPerRow: 16 * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let cgImg = try XCTUnwrap(ctx.makeImage())
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(coverFile as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cgImg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        _ = try store.syncColorIPodArtworkDatabase(
+            imageFileByDBID: [id1: coverFile, id2: coverFile],
+            enabled: true
+        )
+        let artworkDBURL = colorDevice.artworkDir.appendingPathComponent("ArtworkDB")
+        let ithmb1016 = colorDevice.artworkDir.appendingPathComponent("F1016_1.ithmb")
+        let ithmb1017 = colorDevice.artworkDir.appendingPathComponent("F1017_1.ithmb")
+        XCTAssertTrue(fm.fileExists(atPath: artworkDBURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: ithmb1016.path))
+        XCTAssertTrue(fm.fileExists(atPath: ithmb1017.path))
+
+        // Both tracks share the same album cover file -> `.ithmb` must deduplicate to a single 140x140x2 = 39,200 byte slot!
+        let size1016 = (try? ithmb1016.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        XCTAssertEqual(size1016, 140 * 140 * 2)
+
+        // Verify ArtworkDB magic header "mhfd" and round-tripped iTunesDB track artwork pointers
+        let dbBytes = try Data(contentsOf: artworkDBURL)
+        XCTAssertEqual(String(data: dbBytes.prefix(4), encoding: .ascii), "mhfd")
+
+        let reloaded = try IPodLibraryStore(device: colorDevice, backupRootURL: backupRootURL).load()
+        for tr in reloaded.tracks {
+            XCTAssertEqual(tr.hasArtwork, 0x01)
+            XCTAssertEqual(tr.artworkCount, 1)
+            XCTAssertGreaterThan(tr.mhiiLink, 0)
+        }
+
+        // Disabling artwork sync cleans up ArtworkDB and resets hasArtwork to 0x02
+        let removed = try store.syncColorIPodArtworkDatabase(imageFileByDBID: [:], enabled: false)
+        XCTAssertFalse(fm.fileExists(atPath: artworkDBURL.path))
+        XCTAssertTrue(removed.tracks.allSatisfy { $0.hasArtwork == 0x02 && $0.mhiiLink == 0 })
+    }
+
+    // MARK: - Test 7: Backup & Offload Pauses Spotify Mirror Link, Restore Onloads & Re-Links Automatically
+
+    func testBackupOffloadPausesSpotifyMirrorAndRestoreRelinksIt() throws {
+        let fm = FileManager.default
+        let device = try DeviceMonitor.createSimulated4thGen(at: simIPodURL)
+        let store = IPodLibraryStore(device: device, backupRootURL: backupRootURL)
+
+        let s1 = try synthesizeTone(fileName: "off1.mp3", frequency: 440, title: "Pool House", artist: "The Backseat Lovers")
+        let s2 = try synthesizeTone(fileName: "off2.mp3", frequency: 523, title: "Kilby Girl", artist: "The Backseat Lovers")
+
+        let imported = try store.importTracks([
+            TrackImportItem(sourceFileURL: s1, spotifyTrackID: "sp_pool", artworkURL: URL(string: "https://i.scdn.co/image/bl")),
+            TrackImportItem(sourceFileURL: s2, spotifyTrackID: "sp_kilby", artworkURL: URL(string: "https://i.scdn.co/image/bl"))
+        ])
+        let id1 = imported.allResolvedDBIDs[0]
+        let id2 = imported.allResolvedDBIDs[1]
+
+        let syncedSnap = try store.syncSpotifyPlaylist(
+            spotifyPlaylistID: "sp_pl_spruce",
+            name: "On spruce st.",
+            orderedTrackDBIDs: [id1, id2]
+        )
+        let ipodPLID = try XCTUnwrap(syncedSnap.meta.spotifyPlaylistToID["sp_pl_spruce"])
+
+        // Simulate exporting to a Mac backup folder + writing MacBackupManifest
+        let macArchiveDir = tempRootURL.appendingPathComponent("MacArchive", isDirectory: true)
+        let plFolder = macArchiveDir.appendingPathComponent("On spruce st.", isDirectory: true)
+        try fm.createDirectory(at: plFolder, withIntermediateDirectories: true)
+        let f1 = plFolder.appendingPathComponent("The Backseat Lovers - Pool House.mp3")
+        let f2 = plFolder.appendingPathComponent("The Backseat Lovers - Kilby Girl.mp3")
+        try fm.copyItem(at: s1, to: f1)
+        try fm.copyItem(at: s2, to: f2)
+
+        let manifest = MacBackupManifest(
+            sourceIPodName: "CLASSIC IPOD",
+            wasOffloaded: true,
+            tracks: [
+                .init(relativePath: "On spruce st./The Backseat Lovers - Pool House.mp3", title: "Pool House", artist: "The Backseat Lovers", album: nil, albumArtist: nil, genre: nil, trackNumber: 1, trackCount: 2, discNumber: 1, year: 2019, durationMS: 1000, isPodcast: false, spotifyTrackID: "sp_pool", artworkURL: "https://i.scdn.co/image/bl"),
+                .init(relativePath: "On spruce st./The Backseat Lovers - Kilby Girl.mp3", title: "Kilby Girl", artist: "The Backseat Lovers", album: nil, albumArtist: nil, genre: nil, trackNumber: 2, trackCount: 2, discNumber: 1, year: 2019, durationMS: 1000, isPodcast: false, spotifyTrackID: "sp_kilby", artworkURL: "https://i.scdn.co/image/bl")
+            ],
+            playlists: [
+                .init(
+                    name: "On spruce st.",
+                    linkedSpotifyPlaylistID: "sp_pl_spruce",
+                    orderedRelativePaths: [
+                        "On spruce st./The Backseat Lovers - Pool House.mp3",
+                        "On spruce st./The Backseat Lovers - Kilby Girl.mp3"
+                    ]
+                )
+            ]
+        )
+        try manifest.save(to: macArchiveDir)
+
+        // Offload from iPod -> songs deleted, playlist removed, AND `sp_pl_spruce` unlinked so Spotify stops auto-syncing it!
+        let offloaded = try store.offloadBackedUpTracks(dbids: [id1, id2], explicitPlaylistIDs: [ipodPLID])
+        XCTAssertEqual(offloaded.removedTracks, 2)
+        XCTAssertEqual(offloaded.offloadedPlaylists, 1)
+        XCTAssertTrue(offloaded.snapshot.tracks.isEmpty)
+        XCTAssertTrue(offloaded.snapshot.userPlaylists.isEmpty)
+        XCTAssertNil(offloaded.snapshot.meta.spotifyPlaylistToID["sp_pl_spruce"], "Offloaded playlist must pause Spotify auto-sync")
+
+        // Restore ("onload") back from Mac backup -> songs, playlist order, AND `sp_pl_spruce` Spotify mirror link are all restored!
+        let restored = try store.restoreFromMacBackup(folderURL: macArchiveDir)
+        XCTAssertEqual(restored.addedTracks, 2)
+        XCTAssertEqual(restored.restoredPlaylists, 1)
+        XCTAssertEqual(restored.relinkedSpotifyPlaylists, 1)
+        XCTAssertNotNil(restored.snapshot.meta.spotifyPlaylistToID["sp_pl_spruce"], "Restored playlist must resume Spotify mirror link!")
+        XCTAssertNotNil(restored.snapshot.meta.spotifyTrackToDBID["sp_pool"])
+        XCTAssertEqual(restored.snapshot.userPlaylists.first?.name, "On spruce st.")
+        XCTAssertEqual(restored.snapshot.userPlaylists.first?.memberDBIDs.count, 2)
     }
 }

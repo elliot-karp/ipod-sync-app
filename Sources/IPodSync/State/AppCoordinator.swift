@@ -107,6 +107,7 @@ final class AppCoordinator: ObservableObject {
 
     // MARK: - Navigation & UI State
     static let onboardingDismissedKey = "ipodsync.hasDismissedOnboarding"
+    static let syncAlbumArtworkPrefixKey = "ipodsync.syncAlbumArtwork."
 
     @Published var selection: SidebarSelection = .ipodAllSongs
     @Published var hasCheckedInitialSpotifySession: Bool = false
@@ -124,6 +125,7 @@ final class AppCoordinator: ObservableObject {
     @Published var selectedSettingsTab: SettingsTab = .appearance
     @Published var toast: ToastMessage?
     @Published var showNewPlaylistSheet: Bool = false
+    @Published var showRestoreFromMacLibrarySheet: Bool = false
     @Published var renamePlaylistTarget: IPodPlaylist?
     @Published var confirmDeletePlaylistWithSongs: IPodPlaylist?
     @Published var pendingMirroredSyncPrompt: PendingMirroredSyncPrompt?
@@ -135,6 +137,13 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var activeDevice: IPodDevice?
     @Published private(set) var snapshot: IPodLibrarySnapshot = IPodLibrarySnapshot()
     @Published private(set) var isLoadingIPod: Bool = false
+    @Published private(set) var isSyncingColorArtworkDB: Bool = false
+    @Published private(set) var inMemoryArtworkByDBID: [UInt64: URL] = [:]
+    @Published private(set) var cachedMacTrackIDs: Set<String> = []
+    @Published private(set) var cachedMacArtistTitleKeys: Set<String> = []
+    @Published private(set) var downloadedMacPlaylistIDs: Set<String> = []
+    @Published private(set) var downloadedMacPlaylistCounts: [String: Int] = [:]
+    @Published private(set) var macLibraryDirectory: URL = MacAudioCacheStore.shared.rootDirectory
 
     // MARK: - Spotify State
     @Published private(set) var spotifyUser: SpotifyUser?
@@ -189,6 +198,7 @@ final class AppCoordinator: ObservableObject {
         guard !snapshotMode else { return }
 
         NSApplication.shared.appearance = themePreference.nsAppearance
+        refreshCachedMacTrackIDs()
 
         deviceMonitor.$activeDevice
             .receive(on: RunLoop.main)
@@ -333,9 +343,213 @@ final class AppCoordinator: ObservableObject {
         snapshot.meta.spotifyPlaylistToID.first(where: { $0.value == playlist.id })?.key
     }
 
+    // MARK: - Album Artwork Resolution (Mac Cache + Color-Screen iPod `ArtworkDB`)
+
+    /// Resolves cover artwork URL for an `IPodTrack` (for Mac UI song rows & Now Playing bar).
+    func artworkURL(for ipodTrack: IPodTrack) -> URL? {
+        if let urlStr = snapshot.meta.artworkURLByDBID[String(ipodTrack.dbid)],
+           let url = URL(string: urlStr) {
+            return url
+        }
+        if let mem = inMemoryArtworkByDBID[ipodTrack.dbid] {
+            return mem
+        }
+        return nil
+    }
+
+    /// Per-device preference: defaults to `true` automatically for color-screen iPods (iPod Color/Photo/Video/Classic/Nano)
+    /// and `false` for monochrome 4th Gen iPods (`M9268` / `A1059`).
+    var shouldSyncAlbumArtworkToIPod: Bool {
+        guard let dev = activeDevice else { return true }
+        let key = Self.syncAlbumArtworkPrefixKey + dev.id
+        if UserDefaults.standard.object(forKey: key) != nil {
+            return UserDefaults.standard.bool(forKey: key)
+        }
+        return dev.supportsArtwork
+    }
+
+    func setSyncAlbumArtworkToIPod(_ enabled: Bool) {
+        guard let dev = activeDevice else { return }
+        let key = Self.syncAlbumArtworkPrefixKey + dev.id
+        UserDefaults.standard.set(enabled, forKey: key)
+        objectWillChange.send()
+        applyColorArtworkSyncNow(enabled: enabled)
+    }
+
+    /// Estimated space added on the iPod for `ArtworkDB` + `.ithmb` thumbnail packs across current music tracks (deduplicated by album).
+    var estimatedArtworkBytesOnActiveIPod: Int64 {
+        let gen = activeDevice?.generation ?? .photo
+        let perUniqueAlbum = IPodArtworkFormatSpec.estimatedBytesPerSong(for: gen)
+        let music = snapshot.musicTracks
+        guard !music.isEmpty else { return perUniqueAlbum * 100 } // Helpful baseline when 0 songs
+        let uniqueAlbums = Set(music.map { ($0.album ?? $0.title ?? "\($0.dbid)").lowercased() })
+        let mhiiHeaders = Int64(music.count) * 420
+        return Int64(max(1, uniqueAlbums.count)) * perUniqueAlbum + mhiiHeaders
+    }
+
+    /// Harvests cover art URLs from any loaded Spotify tracks matching tracks currently on the iPod,
+    /// saves them into `ipodsync-meta.json`, and warms the local Mac disk cache in the background!
+    func harvestArtworkForLoadedSpotifyTracks(_ tracks: [SpotifyTrack]) {
+        guard let device = activeDevice, !tracks.isEmpty else { return }
+        let snap = self.snapshot
+        guard !snap.tracks.isEmpty else { return }
+
+        var newlyDiscovered: [UInt64: String] = [:]
+        var urlsToWarm: [URL] = []
+
+        for spTrack in tracks {
+            guard let artURL = spTrack.albumArtURL else { continue }
+            if let dbid = snap.meta.isTrackOnIPod(
+                spotifyTrackID: spTrack.id,
+                title: spTrack.title,
+                artist: spTrack.artist,
+                snapshot: snap
+            ) {
+                if inMemoryArtworkByDBID[dbid] != artURL {
+                    inMemoryArtworkByDBID[dbid] = artURL
+                }
+                let urlStr = artURL.absoluteString
+                if snap.meta.artworkURLByDBID[String(dbid)] != urlStr {
+                    newlyDiscovered[dbid] = urlStr
+                }
+                urlsToWarm.append(artURL)
+            }
+        }
+
+        if !urlsToWarm.isEmpty {
+            let uniqueURLs = Array(Set(urlsToWarm))
+            Task.detached(priority: .utility) {
+                for url in uniqueURLs {
+                    _ = await ArtworkDiskCache.shared.ensureCachedFile(for: url)
+                }
+            }
+        }
+
+        guard !newlyDiscovered.isEmpty else { return }
+        let store = IPodLibraryStore(device: device)
+        Task.detached(priority: .utility) {
+            if let updatedSnap = try? store.backfillArtworkURLs(newlyDiscovered) {
+                await MainActor.run {
+                    // Only apply meta update if no active sync mutated tracks in the meantime
+                    if self.activeSync == nil {
+                        self.snapshot = updatedSnap
+                    }
+                }
+            }
+        }
+    }
+
+    /// Builds or removes `iPod_Control/Artwork/ArtworkDB` + `.ithmb` on the connected iPod right now.
+    func applyColorArtworkSyncNow(enabled: Bool) {
+        guard let device = activeDevice, activeSync == nil else { return }
+        guard !isSyncingColorArtworkDB else { return }
+        isSyncingColorArtworkDB = true
+
+        let currentSnap = self.snapshot
+        let memArt = self.inMemoryArtworkByDBID
+        let store = IPodLibraryStore(device: device)
+
+        Task {
+            defer { self.isSyncingColorArtworkDB = false }
+            var remoteByDBID: [UInt64: URL] = [:]
+            if enabled {
+                for track in currentSnap.musicTracks {
+                    if let str = currentSnap.meta.artworkURLByDBID[String(track.dbid)], let u = URL(string: str) {
+                        remoteByDBID[track.dbid] = u
+                    } else if let mem = memArt[track.dbid] {
+                        remoteByDBID[track.dbid] = mem
+                    }
+                }
+            }
+
+            let res = await Task.detached(priority: .userInitiated) { () -> Result<IPodLibrarySnapshot, Error> in
+                do {
+                    var fileByDBID: [UInt64: URL] = [:]
+                    if enabled {
+                        for (dbid, remote) in remoteByDBID {
+                            if let local = await ArtworkDiskCache.shared.ensureCachedFile(for: remote) {
+                                fileByDBID[dbid] = local
+                            }
+                        }
+                    }
+                    let snap = try store.syncColorIPodArtworkDatabase(imageFileByDBID: fileByDBID, enabled: enabled)
+                    return .success(snap)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            switch res {
+            case .success(let snap):
+                self.snapshot = snap
+                self.deviceMonitor.rescan()
+                if enabled {
+                    let count = snap.musicTracks.filter { $0.hasArtwork == 0x01 }.count
+                    self.showToast("Synced album artwork to \(device.displayName) (\(count) song\(count == 1 ? "" : "s"))", kind: .success)
+                } else {
+                    self.showToast("Removed on-device album artwork from \(device.displayName)", kind: .info)
+                }
+            case .failure(let err):
+                self.showToast("Artwork sync failed: \(err.localizedDescription)", kind: .error)
+            }
+        }
+    }
+
     func isSpotifyPlaylistLinked(_ playlist: SpotifyPlaylist) -> Bool {
         guard let ipodID = snapshot.meta.spotifyPlaylistToID[playlist.id] else { return false }
         return snapshot.userPlaylists.contains(where: { $0.id == ipodID })
+    }
+
+    /// Summary of a Spotify playlist's Mac playlist-folder download state and connected-iPod sync state for sidebar status icons.
+    /// Matches strictly playlist-by-playlist: a playlist ONLY shows as downloaded when THAT playlist itself has a downloaded
+    /// playlist folder on this Mac (or is mirrored on the connected iPod) — never just because another playlist shares 1 song!
+    struct SpotifyPlaylistSyncSummary: Equatable {
+        let isDownloadedOnMac: Bool
+        let isSyncedToIPod: Bool
+        let cachedOnMacCount: Int
+        let onIPodCount: Int
+        let totalCount: Int
+    }
+
+    func syncSummary(for playlist: SpotifyPlaylist) -> SpotifyPlaylistSyncSummary {
+        let isLinkedOnIPod = activeDevice != nil && isSpotifyPlaylistLinked(playlist)
+        let isDownloadedPlaylistOnMac = downloadedMacPlaylistIDs.contains(playlist.id)
+        let loaded = tracksByPlaylistID[playlist.id] ?? []
+        let total = max(loaded.count, totalTracksByPlaylistID[playlist.id] ?? playlist.trackCount)
+
+        guard isDownloadedPlaylistOnMac || isLinkedOnIPod else {
+            return SpotifyPlaylistSyncSummary(
+                isDownloadedOnMac: false,
+                isSyncedToIPod: false,
+                cachedOnMacCount: 0,
+                onIPodCount: 0,
+                totalCount: total
+            )
+        }
+
+        if !loaded.isEmpty {
+            let onIPod = activeDevice != nil ? loaded.filter { isSpotifyTrackOnIPod($0) }.count : 0
+            let onMac = loaded.filter { isSpotifyTrackCachedOnMac($0) }.count
+            let fullyOnIPod = isLinkedOnIPod
+                && nextTrackPageURLByPlaylistID[playlist.id] == nil
+                && onIPod == loaded.count
+            return SpotifyPlaylistSyncSummary(
+                isDownloadedOnMac: true,
+                isSyncedToIPod: fullyOnIPod,
+                cachedOnMacCount: max(onMac, max(onIPod, downloadedMacPlaylistCounts[playlist.id] ?? 0)),
+                onIPodCount: onIPod,
+                totalCount: total
+            )
+        }
+
+        let folderCount = downloadedMacPlaylistCounts[playlist.id] ?? total
+        return SpotifyPlaylistSyncSummary(
+            isDownloadedOnMac: true,
+            isSyncedToIPod: isLinkedOnIPod,
+            cachedOnMacCount: max(folderCount, isLinkedOnIPod ? total : 0),
+            onIPodCount: isLinkedOnIPod ? total : 0,
+            totalCount: total
+        )
     }
 
     // MARK: - Custom Playlists & Track Management
@@ -561,21 +775,52 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
-    /// Exports tracks to a folder on the Mac, automatically grouping songs into their playlist subfolders
-    /// (plus `"Unsorted Songs"` and `"Podcasts"` when backing up the library), or directly into `<PlaylistName>/` when backing up a single playlist.
-    func exportTracksToMac(_ tracks: [IPodTrack], singlePlaylistName: String? = nil) {
+    /// Exports tracks directly into the unified Mac Library (`~/Music/iPod Sync/` by default, or prompts when `chooseCustomDestination == true`),
+    /// organizing songs into their playlist folders, updating `ipodsync-backup-manifest.json`, and optionally offloading from the iPod.
+    func exportTracksToMac(
+        _ tracks: [IPodTrack],
+        singlePlaylistName: String? = nil,
+        singlePlaylistID: UInt64? = nil,
+        offloadAfterBackup: Bool = false,
+        chooseCustomDestination: Bool = false
+    ) {
         guard !tracks.isEmpty, let device = activeDevice else { return }
-        guard activeBackup == nil else {
-            showToast("A backup is already running", kind: .info)
+        guard activeBackup == nil && activeSync == nil else {
+            showToast("Wait for the active sync or backup to finish first", kind: .info)
             return
         }
-        let panel = NSOpenPanel()
-        panel.title = "Choose Backup Folder on Your Mac"
-        panel.prompt = "Back Up Here"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let destDir = panel.url else { return }
+
+        let destDir: URL
+        if chooseCustomDestination {
+            let panel = NSOpenPanel()
+            panel.title = offloadAfterBackup
+                ? "Choose Mac Folder to Back Up & Offload From iPod"
+                : "Choose Export Folder on Your Mac"
+            panel.prompt = offloadAfterBackup ? "Back Up & Offload" : "Export Here"
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            guard panel.runModal() == .OK, let picked = panel.url else { return }
+            destDir = picked
+        } else {
+            let root = MacAudioCacheStore.shared.rootDirectory
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            destDir = root
+        }
+
+        if offloadAfterBackup, let current = player.currentTrack, tracks.contains(where: { $0.dbid == current.dbid }) {
+            player.stop()
+        }
+
+        let currentSnap = self.snapshot
+        let memArt = self.inMemoryArtworkByDBID
+        let deviceName = device.displayName
+
+        // Reverse map dbid -> spotifyTrackID
+        var spotifyTrackByDBID: [UInt64: String] = [:]
+        for (spID, dbid) in currentSnap.meta.spotifyTrackToDBID {
+            spotifyTrackByDBID[dbid] = spID
+        }
 
         // Build DBID -> [Playlist Folder Name] mapping from current iPod snapshot
         var foldersByDBID: [UInt64: [String]] = [:]
@@ -585,7 +830,7 @@ final class AppCoordinator: ObservableObject {
                 foldersByDBID[t.dbid] = [folder]
             }
         } else if tracks.count > 1 {
-            for pl in snapshot.userPlaylists {
+            for pl in currentSnap.userPlaylists {
                 let plFolder = Self.safeFilename(pl.name)
                 for memberID in pl.memberDBIDs {
                     if !(foldersByDBID[memberID]?.contains(plFolder) ?? false) {
@@ -595,7 +840,66 @@ final class AppCoordinator: ObservableObject {
             }
         }
 
+        // Capture playlists covered by this backup (for `ipodsync-backup-manifest.json` + Spotify re-link on restore!)
+        let exportedDBIDSet = Set(tracks.map(\.dbid))
+        let relevantPlaylists: [IPodPlaylist] = {
+            if let pid = singlePlaylistID, let pl = currentSnap.userPlaylists.first(where: { $0.id == pid }) {
+                return [pl]
+            }
+            return currentSnap.userPlaylists.filter { pl in
+                pl.memberDBIDs.contains(where: { exportedDBIDSet.contains($0) })
+            }
+        }()
+        let spotifyIDByPlaylistID: [UInt64: String] = {
+            var map: [UInt64: String] = [:]
+            for (spID, ipodID) in currentSnap.meta.spotifyPlaylistToID {
+                map[ipodID] = spID
+            }
+            return map
+        }()
+
         let organizeIntoSubfolders = singlePlaylistName != nil || tracks.count > 1
+
+        // Fast pre-check when keeping on iPod (`!offloadAfterBackup`): if every target song is already backed up
+        // in its target folder on disk, tell the user immediately without flashing a backup progress drawer!
+        if !offloadAfterBackup {
+            let fm = FileManager.default
+            let allAlreadyPresent = tracks.allSatisfy { track in
+                let artist = Self.safeFilename(track.artist ?? "Unknown Artist")
+                let title = Self.safeFilename(track.title ?? "")
+                guard !title.isEmpty else { return false }
+                let ext = (track.ipodPath as NSString).pathExtension.isEmpty ? "mp3" : (track.ipodPath as NSString).pathExtension
+                let fileName = "\(artist) - \(title).\(ext)"
+                let dirs: [URL]
+                if !organizeIntoSubfolders {
+                    dirs = [destDir]
+                } else if track.isPodcast {
+                    dirs = [destDir.appendingPathComponent("Podcasts", isDirectory: true)]
+                } else if let assigned = foldersByDBID[track.dbid], !assigned.isEmpty {
+                    let base = destDir.appendingPathComponent("Playlists", isDirectory: true)
+                    dirs = assigned.map { base.appendingPathComponent($0, isDirectory: true) }
+                } else {
+                    dirs = [destDir.appendingPathComponent("Unsorted Songs", isDirectory: true)]
+                }
+                return dirs.allSatisfy { dir in
+                    let candidate = dir.appendingPathComponent(fileName)
+                    guard fm.fileExists(atPath: candidate.path) else { return false }
+                    let existingSize = (try? fm.attributesOfItem(atPath: candidate.path)[.size] as? UInt64) ?? 0
+                    return track.fileSize == 0 || existingSize == UInt64(track.fileSize)
+                }
+            }
+            if allAlreadyPresent {
+                if let single = singlePlaylistName, !single.isEmpty {
+                    showToast("“\(single)” is already backed up in Mac Library (\(tracks.count) song\(tracks.count == 1 ? "" : "s"))", kind: .info)
+                } else if tracks.count == 1, let only = tracks.first {
+                    showToast("“\(only.title ?? "Song")” is already backed up in Mac Library", kind: .info)
+                } else {
+                    showToast("All \(tracks.count) song(s) are already backed up in Mac Library", kind: .info)
+                }
+                return
+            }
+        }
+
         let folderName = destDir.lastPathComponent
         activeBackup = ActiveBackupState(
             destinationName: folderName,
@@ -605,11 +909,28 @@ final class AppCoordinator: ObservableObject {
         )
 
         let mount = device.mountPoint
+        let store = IPodLibraryStore(device: device)
         let weakCoordinator = self
+
         backupTask = Task.detached(priority: .userInitiated) { [weak weakCoordinator] in
-            var copied = 0
+            var newlyCopiedCount = 0
+            var alreadyBackedUpCount = 0
+            var safelyBackedUpDBIDs = Set<UInt64>()
+            var relPathByDBID: [UInt64: String] = [:]
+            var manifestTracks: [MacBackupManifest.TrackRecord] = []
             let total = tracks.count
             let fm = FileManager.default
+            let existingManifest = MacBackupManifest.load(from: destDir)
+            let existingRelBySpotifyID: [String: String] = {
+                guard let m = existingManifest else { return [:] }
+                var map: [String: String] = [:]
+                for tr in m.tracks {
+                    if let sp = tr.spotifyTrackID, !sp.isEmpty {
+                        map[sp] = tr.relativePath
+                    }
+                }
+                return map
+            }()
 
             for (index, track) in tracks.enumerated() {
                 if Task.isCancelled { break }
@@ -630,6 +951,8 @@ final class AppCoordinator: ObservableObject {
                 }
 
                 guard let src = track.fileURL(mountPoint: mount), fm.fileExists(atPath: src.path) else { continue }
+                let srcSize = (try? fm.attributesOfItem(atPath: src.path)[.size] as? UInt64) ?? UInt64(track.fileSize)
+                let spTrackID = spotifyTrackByDBID[track.dbid]
                 let artist = Self.safeFilename(track.artist ?? "Unknown Artist")
                 let title = Self.safeFilename(track.title ?? src.deletingPathExtension().lastPathComponent)
                 let ext = src.pathExtension.isEmpty ? "mp3" : src.pathExtension
@@ -640,41 +963,309 @@ final class AppCoordinator: ObservableObject {
                 } else if track.isPodcast {
                     targetSubfolders = [destDir.appendingPathComponent("Podcasts", isDirectory: true)]
                 } else if let assigned = foldersByDBID[track.dbid], !assigned.isEmpty {
-                    targetSubfolders = assigned.map { destDir.appendingPathComponent($0, isDirectory: true) }
+                    let playlistsBase = destDir.appendingPathComponent("Playlists", isDirectory: true)
+                    targetSubfolders = assigned.map { playlistsBase.appendingPathComponent($0, isDirectory: true) }
                 } else {
                     targetSubfolders = [destDir.appendingPathComponent("Unsorted Songs", isDirectory: true)]
                 }
 
                 var firstWrittenURL: URL?
+                var copiedThisTrackNow = false
+                let basePrefix = destDir.standardizedFileURL.path + "/"
+
                 for subDir in targetSubfolders {
                     try? fm.createDirectory(at: subDir, withIntermediateDirectories: true)
                     var target = subDir.appendingPathComponent("\(artist) - \(title).\(ext)")
+                    var reusedExistingTarget = false
                     var suffix = 2
+
                     while fm.fileExists(atPath: target.path) {
+                        let existingSize = (try? fm.attributesOfItem(atPath: target.path)[.size] as? UInt64) ?? 0
+                        let fullTarget = target.standardizedFileURL.path
+                        let candRel = fullTarget.hasPrefix(basePrefix)
+                            ? String(fullTarget.dropFirst(basePrefix.count))
+                            : target.lastPathComponent
+                        let sameSpotifyTrack = spTrackID != nil && existingRelBySpotifyID[spTrackID!] == candRel
+                        if sameSpotifyTrack || (srcSize > 0 && existingSize == srcSize) {
+                            reusedExistingTarget = true
+                            break
+                        }
                         target = subDir.appendingPathComponent("\(artist) - \(title) (\(suffix)).\(ext)")
                         suffix += 1
                     }
-                    if let first = firstWrittenURL {
-                        // Use an APFS hardlink when a song belongs to multiple playlists so it takes zero duplicate disk space!
+
+                    if reusedExistingTarget {
+                        if firstWrittenURL == nil {
+                            firstWrittenURL = target
+                        }
+                    } else if let first = firstWrittenURL {
                         if (try? fm.linkItem(at: first, to: target)) == nil {
                             try? fm.copyItem(at: first, to: target)
                         }
+                        copiedThisTrackNow = true
+                    } else if let sp = spTrackID,
+                              let existingRel = existingRelBySpotifyID[sp],
+                              fm.fileExists(atPath: destDir.appendingPathComponent(existingRel).path) {
+                        // Already in another folder inside `~/Music/iPod Sync/` — instant APFS link instead of reading over USB!
+                        let existingMacCopy = destDir.appendingPathComponent(existingRel)
+                        if (try? fm.linkItem(at: existingMacCopy, to: target)) == nil {
+                            try? fm.copyItem(at: existingMacCopy, to: target)
+                        }
+                        firstWrittenURL = target
+                        copiedThisTrackNow = true
                     } else if (try? fm.copyItem(at: src, to: target)) != nil {
                         firstWrittenURL = target
-                        copied += 1
+                        copiedThisTrackNow = true
+                    }
+                }
+
+                if let written = firstWrittenURL, fm.fileExists(atPath: written.path) {
+                    if copiedThisTrackNow {
+                        newlyCopiedCount += 1
+                    } else {
+                        alreadyBackedUpCount += 1
+                    }
+                    safelyBackedUpDBIDs.insert(track.dbid)
+                    let fullWritten = written.standardizedFileURL.path
+                    let rel = fullWritten.hasPrefix(basePrefix)
+                        ? String(fullWritten.dropFirst(basePrefix.count))
+                        : written.lastPathComponent
+                    relPathByDBID[track.dbid] = rel
+
+                    let artStr = currentSnap.meta.artworkURLByDBID[String(track.dbid)]
+                        ?? memArt[track.dbid]?.absoluteString
+                    manifestTracks.append(
+                        MacBackupManifest.TrackRecord(
+                            relativePath: rel,
+                            title: track.title,
+                            artist: track.artist,
+                            album: track.album,
+                            albumArtist: track.albumArtist,
+                            genre: track.genre,
+                            trackNumber: track.trackNumber,
+                            trackCount: track.trackCount,
+                            discNumber: track.discNumber,
+                            year: track.year,
+                            durationMS: track.durationMs,
+                            isPodcast: track.isPodcast,
+                            spotifyTrackID: spotifyTrackByDBID[track.dbid],
+                            artworkURL: artStr
+                        )
+                    )
+                }
+            }
+
+            let wasCancelled = Task.isCancelled
+            let finalCopied = newlyCopiedCount
+            let finalAlreadyBackedUp = alreadyBackedUpCount
+            var offloadSummary: (removedTracks: Int, offloadedPlaylists: Int, snapshot: IPodLibrarySnapshot)?
+            var offloadError: Error?
+
+            if !wasCancelled && !manifestTracks.isEmpty {
+                let manifestPlaylists: [MacBackupManifest.PlaylistRecord] = relevantPlaylists.compactMap { pl in
+                    let orderedPaths = pl.memberDBIDs.compactMap { relPathByDBID[$0] }
+                    guard !orderedPaths.isEmpty else { return nil }
+                    let orderedSpTracks = pl.memberDBIDs.compactMap { spotifyTrackByDBID[$0] }
+                    return MacBackupManifest.PlaylistRecord(
+                        name: pl.name,
+                        linkedSpotifyPlaylistID: spotifyIDByPlaylistID[pl.id],
+                        orderedRelativePaths: orderedPaths,
+                        orderedSpotifyTrackIDs: orderedSpTracks.isEmpty ? nil : orderedSpTracks
+                    )
+                }
+
+                let newManifest = MacBackupManifest(
+                    sourceIPodName: deviceName,
+                    wasOffloaded: offloadAfterBackup,
+                    tracks: manifestTracks,
+                    playlists: manifestPlaylists
+                )
+                let mergedManifest = newManifest.merged(into: existingManifest)
+                try? mergedManifest.save(to: destDir)
+
+                if offloadAfterBackup && !safelyBackedUpDBIDs.isEmpty {
+                    let explicitPLs: Set<UInt64> = {
+                        if let pid = singlePlaylistID { return [pid] }
+                        return []
+                    }()
+                    do {
+                        offloadSummary = try store.offloadBackedUpTracks(
+                            dbids: safelyBackedUpDBIDs,
+                            explicitPlaylistIDs: explicitPLs
+                        )
+                    } catch {
+                        offloadError = error
                     }
                 }
             }
-            let wasCancelled = Task.isCancelled
-            let finalCopied = copied
+
+            let finalOffloadSummary = offloadSummary
+            let finalOffloadError = offloadError
+
             await MainActor.run { [weakCoordinator] in
-                weakCoordinator?.activeBackup = nil
-                weakCoordinator?.backupTask = nil
+                guard let coord = weakCoordinator else { return }
+                coord.activeBackup = nil
+                coord.backupTask = nil
+                MacAudioCacheStore.shared.reloadFromDisk()
+                coord.refreshCachedMacTrackIDs()
                 if wasCancelled {
-                    weakCoordinator?.showToast("Backup cancelled (\(finalCopied) copied to “\(folderName)”)", kind: .info)
+                    coord.showToast("Backup cancelled (\(finalCopied) new track(s) copied to “\(folderName)”)", kind: .info)
+                } else if let err = finalOffloadError {
+                    coord.showToast("Backed up, but offload failed: \(err.localizedDescription)", kind: .error)
+                } else if let off = finalOffloadSummary {
+                    coord.snapshot = off.snapshot
+                    coord.deviceMonitor.rescan()
+                    if let pid = singlePlaylistID, case .ipodPlaylist(let sel) = coord.selection, sel == pid {
+                        coord.selection = .ipodAllSongs
+                    }
+                    coord.evaluateMirroredSyncPrompt()
+                    coord.evaluatePlaylistRenamePrompts()
+                    let plNote = off.offloadedPlaylists > 0
+                        ? " & paused \(off.offloadedPlaylists) playlist\(off.offloadedPlaylists == 1 ? "" : "s") until restored"
+                        : ""
+                    coord.showToast("Offloaded \(off.removedTracks) song(s) (safely stored in “\(folderName)”)\(plNote)", kind: .success)
+                } else if finalCopied == 0 && finalAlreadyBackedUp > 0 {
+                    if let single = singlePlaylistName, !single.isEmpty {
+                        coord.showToast("“\(single)” is already backed up in Mac Library (\(finalAlreadyBackedUp) song\(finalAlreadyBackedUp == 1 ? "" : "s"))", kind: .info)
+                    } else {
+                        coord.showToast("All \(finalAlreadyBackedUp) song\(finalAlreadyBackedUp == 1 ? "" : "s") are already backed up in Mac Library", kind: .info)
+                    }
+                } else if finalAlreadyBackedUp > 0 {
+                    coord.showToast("Backed up \(finalCopied) new song(s) into “\(folderName)” (\(finalAlreadyBackedUp) already backed up)", kind: .success)
                 } else {
-                    weakCoordinator?.showToast("Backed up \(finalCopied) track(s) by playlist into “\(folderName)”", kind: .success)
+                    coord.showToast("Backed up \(finalCopied) song(s) into “\(folderName)”", kind: .success)
                 }
+            }
+        }
+    }
+
+    /// Opens the 1-click playlist picker modal for restoring playlists from the unified `~/Music/iPod Sync/` Mac Library.
+    func openRestoreFromMacLibraryPicker() {
+        guard activeDevice != nil else {
+            showToast("Plug in an iPod first to restore playlists from your Mac Library", kind: .error)
+            return
+        }
+        guard activeSync == nil && activeBackup == nil else {
+            showToast("Wait for the active sync or backup to finish first", kind: .info)
+            return
+        }
+        MacAudioCacheStore.shared.reloadFromDisk()
+        refreshCachedMacTrackIDs()
+        showRestoreFromMacLibrarySheet = true
+    }
+
+    /// Restores selected playlists directly from the unified `~/Music/iPod Sync/` Mac Library onto the connected iPod.
+    func restorePlaylistsFromUnifiedMacLibrary(_ playlistNames: Set<String>) {
+        guard !playlistNames.isEmpty else { return }
+        restoreFromBackupDirectory(
+            MacAudioCacheStore.shared.rootDirectory,
+            onlyPlaylistNames: playlistNames
+        )
+    }
+
+    /// Prompts the user to pick an external Mac backup folder (if importing from another folder outside `~/Music/iPod Sync/`).
+    func promptAndRestoreFromMacBackup() {
+        guard activeDevice != nil else {
+            showToast("Plug in an iPod first to restore from a backup", kind: .error)
+            return
+        }
+        guard activeSync == nil && activeBackup == nil else {
+            showToast("Wait for the active sync or backup to finish first", kind: .info)
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.title = "Choose Mac Backup Folder (Full Backup or Single Playlist Folder)"
+        panel.prompt = "Restore to iPod"
+        panel.directoryURL = MacAudioCacheStore.shared.rootDirectory
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let folderURL = panel.url else { return }
+        restoreFromBackupDirectory(folderURL, onlyPlaylistNames: nil)
+    }
+
+    private func restoreFromBackupDirectory(_ folderURL: URL, onlyPlaylistNames: Set<String>?) {
+        guard let device = activeDevice else { return }
+        let folderName = folderURL.lastPathComponent
+        let headline: String = {
+            if let names = onlyPlaylistNames, names.count == 1, let single = names.first {
+                return "Restoring “\(single)” to iPod…"
+            }
+            if let names = onlyPlaylistNames {
+                return "Restoring \(names.count) Playlists to iPod…"
+            }
+            return "Restoring “\(folderName)” to iPod…"
+        }()
+        activeSync = ActiveSyncState(
+            headline: headline,
+            subheadline: "Scanning Mac Library…",
+            currentCoverURL: nil,
+            completedCount: 0,
+            totalCount: 1,
+            trackProgress: 0
+        )
+
+        let knownSpotify = spotifyPlaylists
+            .filter { !$0.isLikedSongs }
+            .map { (id: $0.id, name: $0.name) }
+        let store = IPodLibraryStore(device: device)
+        let weakCoordinator = self
+
+        syncTask = Task { [weak weakCoordinator] in
+            let result = await Task.detached(priority: .userInitiated) { [weak weakCoordinator] () -> Result<(addedTracks: Int, restoredPlaylists: Int, relinkedSpotifyPlaylists: Int, snapshot: IPodLibrarySnapshot), Error> in
+                do {
+                    let restored = try store.restoreFromMacBackup(
+                        folderURL: folderURL,
+                        knownSpotifyPlaylists: knownSpotify,
+                        onlyPlaylistNames: onlyPlaylistNames
+                    ) { idx, total, label in
+                        if idx == 0 || idx % 4 == 0 || idx == total {
+                            Task { @MainActor [weakCoordinator] in
+                                weakCoordinator?.activeSync?.completedCount = min(idx, total)
+                                weakCoordinator?.activeSync?.totalCount = max(1, total)
+                                weakCoordinator?.activeSync?.subheadline = label
+                            }
+                        }
+                    }
+                    return .success(restored)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            self.activeSync = nil
+            self.syncTask = nil
+
+            switch result {
+            case .success(let res):
+                self.snapshot = res.snapshot
+                self.deviceMonitor.rescan()
+                // Warm Mac artwork cache for any restored cover art URLs
+                let artURLs = res.snapshot.meta.artworkURLByDBID.values.compactMap(URL.init(string:))
+                if !artURLs.isEmpty {
+                    Task.detached(priority: .utility) {
+                        for u in Set(artURLs) {
+                            _ = await ArtworkDiskCache.shared.ensureCachedFile(for: u)
+                        }
+                    }
+                }
+                // Re-enable color iPod ArtworkDB if active device uses artwork
+                if self.shouldSyncAlbumArtworkToIPod {
+                    self.applyColorArtworkSyncNow(enabled: true)
+                }
+                // Immediately check newly re-linked Spotify playlists for any new songs added on Spotify while offloaded!
+                self.runBackgroundMirroredPlaylistCheck()
+
+                let relinkMsg = res.relinkedSpotifyPlaylists > 0
+                    ? " · re-linked \(res.relinkedSpotifyPlaylists) to Spotify"
+                    : ""
+                self.showToast(
+                    "Restored \(res.addedTracks) song(s) & \(res.restoredPlaylists) playlist(s) from “\(folderName)”\(relinkMsg)",
+                    kind: .success
+                )
+            case .failure(let err):
+                self.showToast("Restore failed: \(err.localizedDescription)", kind: .error)
             }
         }
     }
@@ -775,17 +1366,22 @@ final class AppCoordinator: ObservableObject {
     }
 
     private func prefetchPlaylistTracksForMissingCounts(_ playlists: [SpotifyPlaylist]) {
-        // Preload tracks for playlists already mirrored on the iPod (skip huge 1,000+ playlists like Liked Songs) so missing counts show immediately without spamming background network updates
-        let linkedOnly = playlists.filter {
-            !$0.isLikedSongs && $0.trackCount <= 500 && isSpotifyPlaylistLinked($0) && tracksByPlaylistID[$0.id] == nil
+        refreshCachedMacTrackIDs()
+        // Preload tracks only for playlists actually mirrored on the iPod or downloaded in `DownloadedPlaylists/` on this Mac
+        let candidates = playlists.filter { pl in
+            guard !pl.isLikedSongs, pl.trackCount > 0, pl.trackCount <= 500, tracksByPlaylistID[pl.id] == nil else { return false }
+            return isSpotifyPlaylistLinked(pl) || downloadedMacPlaylistIDs.contains(pl.id)
         }
-        if linkedOnly.isEmpty {
+        if candidates.isEmpty {
+            for (_, loaded) in tracksByPlaylistID {
+                harvestArtworkForLoadedSpotifyTracks(loaded)
+            }
             evaluateMirroredSyncPrompt()
             return
         }
         Task {
             var batch: [String: [SpotifyTrack]] = [:]
-            for pl in linkedOnly {
+            for pl in candidates {
                 if loadingPlaylistIDs.contains(pl.id) { continue }
                 loadingPlaylistIDs.insert(pl.id)
                 let fetched = try? await spotifyClient.fetchTracks(for: pl)
@@ -799,6 +1395,7 @@ final class AppCoordinator: ObservableObject {
                     self.tracksByPlaylistID[k] = v
                     self.totalTracksByPlaylistID[k] = v.count
                     self.nextTrackPageURLByPlaylistID.removeValue(forKey: k)
+                    self.harvestArtworkForLoadedSpotifyTracks(v)
                 }
             }
             self.evaluateMirroredSyncPrompt()
@@ -909,7 +1506,7 @@ final class AppCoordinator: ObservableObject {
         guard activeSync != nil, !preExistingQueueIDs.contains(trackID) else { return false }
         guard let stage = perTrackStages[trackID] else { return false }
         switch stage {
-        case .queued, .matching, .downloading, .tagging:
+        case .queued, .matching, .matched, .downloading, .tagging:
             return true
         case .completed, .failed:
             return false
@@ -1080,6 +1677,7 @@ final class AppCoordinator: ObservableObject {
                 )
                 self.tracksByPlaylistID[playlist.id] = batch.tracks
                 self.totalTracksByPlaylistID[playlist.id] = max(batch.totalCount, batch.tracks.count)
+                self.harvestArtworkForLoadedSpotifyTracks(batch.tracks)
                 if let nextURL = batch.nextPageURL {
                     self.nextTrackPageURLByPlaylistID[playlist.id] = nextURL
                 } else {
@@ -1116,6 +1714,7 @@ final class AppCoordinator: ObservableObject {
                 }
                 self.tracksByPlaylistID[playlist.id] = merged
                 self.totalTracksByPlaylistID[playlist.id] = max(batch.totalCount, merged.count)
+                self.harvestArtworkForLoadedSpotifyTracks(batch.tracks)
                 if let cursor = batch.nextPageURL {
                     self.nextTrackPageURLByPlaylistID[playlist.id] = cursor
                 } else {
@@ -1154,6 +1753,7 @@ final class AppCoordinator: ObservableObject {
                     }
                     self.tracksByPlaylistID[playlist.id] = merged
                     self.totalTracksByPlaylistID[playlist.id] = max(batch.totalCount, merged.count)
+                    self.harvestArtworkForLoadedSpotifyTracks(batch.tracks)
                     cursor = batch.nextPageURL
                     if let cursor {
                         self.nextTrackPageURLByPlaylistID[playlist.id] = cursor
@@ -1368,7 +1968,7 @@ final class AppCoordinator: ObservableObject {
         for track in syncQueueTracks {
             if let st = perTrackStages[track.id] {
                 switch st {
-                case .queued, .matching, .downloading, .tagging:
+                case .queued, .matching, .matched, .downloading, .tagging:
                     perTrackStages[track.id] = .failed(message: "Cancelled")
                 default:
                     break
@@ -1389,14 +1989,156 @@ final class AppCoordinator: ObservableObject {
         historicalPlaylistIntents = []
     }
 
-    private static var persistentMP3CacheDir: URL {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let dir = base
-            .appendingPathComponent("iPod Sync", isDirectory: true)
-            .appendingPathComponent("SpotifyMP3Cache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+    func refreshCachedMacTrackIDs() {
+        let state = MacAudioCacheStore.shared.snapshotState()
+        if macLibraryDirectory != MacAudioCacheStore.shared.rootDirectory {
+            macLibraryDirectory = MacAudioCacheStore.shared.rootDirectory
+        }
+        if cachedMacTrackIDs != state.trackIDs {
+            cachedMacTrackIDs = state.trackIDs
+        }
+        if cachedMacArtistTitleKeys != state.normalizedArtistTitleKeys {
+            cachedMacArtistTitleKeys = state.normalizedArtistTitleKeys
+        }
+        if downloadedMacPlaylistIDs != state.spotifyPlaylistIDs {
+            downloadedMacPlaylistIDs = state.spotifyPlaylistIDs
+        }
+        if downloadedMacPlaylistCounts != state.playlistTrackCounts {
+            downloadedMacPlaylistCounts = state.playlistTrackCounts
+        }
+    }
+
+    func chooseUnifiedMacLibraryDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Unified Mac Library Folder (Spotify Downloads & iPod Backups)"
+        panel.prompt = "Use Folder"
+        panel.directoryURL = MacAudioCacheStore.shared.rootDirectory
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        MacAudioCacheStore.shared.setLibraryDirectory(url)
+        refreshCachedMacTrackIDs()
+        showToast("Mac Library set to \(url.path)", kind: .success)
+    }
+
+    func isSpotifyTrackCachedOnMac(_ track: SpotifyTrack) -> Bool {
+        if cachedMacTrackIDs.contains(track.id) {
+            return true
+        }
+        if let key = SyncMetadataIndex.normalizedArtistTitleKey(artist: track.artist, title: track.title),
+           cachedMacArtistTitleKeys.contains(key) {
+            return true
+        }
+        return false
+    }
+
+    func isSpotifyTrackCachedOnMac(_ trackID: String) -> Bool {
+        cachedMacTrackIDs.contains(trackID)
+    }
+
+    func cachedMacMP3URL(for spotifyTrack: SpotifyTrack) -> URL? {
+        MacAudioCacheStore.shared.cachedAudioURL(
+            for: spotifyTrack.id,
+            title: spotifyTrack.title,
+            artist: spotifyTrack.artist
+        )
+    }
+
+    func cachedMacMP3URL(for spotifyTrackID: String) -> URL? {
+        MacAudioCacheStore.shared.cachedAudioURL(for: spotifyTrackID)
+    }
+
+    /// Resolves which playlist folder(s) in `DownloadedPlaylists/` a queued track belongs to.
+    private func targetCachePlaylists(for trackID: String) -> [(spotifyPlaylistID: String?, name: String)] {
+        var out: [(spotifyPlaylistID: String?, name: String)] = []
+        for intent in historicalPlaylistIntents {
+            switch intent {
+            case .mirrorSpotify(let playlist, let orderedIDs) where orderedIDs.contains(trackID):
+                if !out.contains(where: { $0.spotifyPlaylistID == playlist.id }) {
+                    out.append((playlist.id, playlist.name))
+                }
+            case .createCustom(let name, let orderedIDs) where orderedIDs.contains(trackID):
+                if !out.contains(where: { $0.spotifyPlaylistID == nil && $0.name == name }) {
+                    out.append((nil, name))
+                }
+            case .appendCustom(let plID, let orderedIDs) where orderedIDs.contains(trackID):
+                if let customPL = snapshot.userPlaylists.first(where: { $0.id == plID }),
+                   !out.contains(where: { $0.spotifyPlaylistID == nil && $0.name == customPL.name }) {
+                    out.append((nil, customPL.name))
+                }
+            default:
+                break
+            }
+        }
+        return out
+    }
+
+    /// Deterministic synthetic `dbid` for a Mac-cached Spotify track preview.
+    static func syntheticMacPreviewDBID(for spotifyTrackID: String) -> UInt64 {
+        var hasher = Hasher()
+        hasher.combine("mac-cache")
+        hasher.combine(spotifyTrackID)
+        return UInt64(bitPattern: Int64(hasher.finalize())) | (1 << 63)
+    }
+
+    /// Plays a Spotify track from either the connected iPod or the unified `~/Music/iPod Sync/` Mac Library,
+    /// building a full multi-song playback queue across EVERY locally playable song in `playlistContext` so
+    /// Next / Previous / Auto-Advance work seamlessly even when an iPod isn't synced yet!
+    func playSpotifyTrackLocally(_ targetTrack: SpotifyTrack, in playlistContext: [SpotifyTrack] = []) {
+        var queueTracks: [IPodTrack] = []
+        var localOverrides: [UInt64: URL] = [:]
+        var targetResolved: IPodTrack?
+
+        let sourceList = playlistContext.isEmpty ? [targetTrack] : playlistContext
+        for sp in sourceList {
+            if let ipodMatch = matchingIPodTrack(for: sp) {
+                if let art = sp.albumArtURL, inMemoryArtworkByDBID[ipodMatch.dbid] == nil {
+                    inMemoryArtworkByDBID[ipodMatch.dbid] = art
+                }
+                if !queueTracks.contains(where: { $0.dbid == ipodMatch.dbid }) {
+                    queueTracks.append(ipodMatch)
+                }
+                // Also record Mac Library fallback URL if available so playback works even if iPod unmounts
+                if let macURL = cachedMacMP3URL(for: sp) {
+                    localOverrides[ipodMatch.dbid] = macURL
+                }
+                if sp.id == targetTrack.id {
+                    targetResolved = ipodMatch
+                }
+            } else if let macURL = cachedMacMP3URL(for: sp) {
+                let synID = Self.syntheticMacPreviewDBID(for: sp.id)
+                var preview = IPodTrack(dbid: synID)
+                preview.title = sp.title
+                preview.artist = sp.artist
+                preview.album = sp.album
+                preview.durationMs = UInt32(max(0, sp.durationMS))
+                if let art = sp.albumArtURL {
+                    inMemoryArtworkByDBID[synID] = art
+                }
+                localOverrides[synID] = macURL
+                if !queueTracks.contains(where: { $0.dbid == synID }) {
+                    queueTracks.append(preview)
+                }
+                if sp.id == targetTrack.id {
+                    targetResolved = preview
+                }
+            }
+        }
+
+        guard let targetResolved else { return }
+        player.play(
+            track: targetResolved,
+            in: queueTracks,
+            mountPoint: activeDevice?.mountPoint,
+            localURLOverrides: localOverrides
+        ) { [weak self] errMsg in
+            self?.showToast(errMsg, kind: .error)
+        }
+    }
+
+    func playMacCachedSpotifyTrack(_ spotifyTrack: SpotifyTrack) {
+        playSpotifyTrackLocally(spotifyTrack, in: [spotifyTrack])
     }
 
     private func enqueueSpotifyTracks(
@@ -1420,10 +2162,33 @@ final class AppCoordinator: ObservableObject {
         if let intent {
             pendingPlaylistIntents.append(intent)
             historicalPlaylistIntents.append(intent)
+            // Ensure any already-cached tracks in this playlist are immediately linked inside its playlist folder on Mac!
+            switch intent {
+            case .mirrorSpotify(let playlist, _):
+                MacAudioCacheStore.shared.recordDownloadedPlaylist(
+                    spotifyPlaylistID: playlist.id,
+                    name: playlist.name,
+                    tracks: tracks.map { ($0.id, $0.title, $0.artist) }
+                )
+            case .createCustom(let name, _):
+                MacAudioCacheStore.shared.recordDownloadedPlaylist(
+                    spotifyPlaylistID: nil,
+                    name: name,
+                    tracks: tracks.map { ($0.id, $0.title, $0.artist) }
+                )
+            case .appendCustom(let plID, _):
+                if let customPL = snapshot.userPlaylists.first(where: { $0.id == plID }) {
+                    MacAudioCacheStore.shared.recordDownloadedPlaylist(
+                        spotifyPlaylistID: nil,
+                        name: customPL.name,
+                        tracks: tracks.map { ($0.id, $0.title, $0.artist) }
+                    )
+                }
+            }
+            refreshCachedMacTrackIDs()
         }
 
         let currentSnap = self.snapshot
-        let cacheDir = Self.persistentMP3CacheDir
         var existingQueueIDs = Set(syncQueueTracks.map(\.id))
         var newlyEnqueuedCount = 0
 
@@ -1447,7 +2212,7 @@ final class AppCoordinator: ObservableObject {
             // Skip if already in-flight or completed in current queue
             if let stage = perTrackStages[track.id] {
                 switch stage {
-                case .queued, .matching, .downloading, .tagging, .completed:
+                case .queued, .matching, .matched, .downloading, .tagging, .completed:
                     continue
                 case .failed:
                     // Re-queue previously failed track automatically if user re-syncs it!
@@ -1455,8 +2220,11 @@ final class AppCoordinator: ObservableObject {
                 }
             }
 
-            let cachedURL = cacheDir.appendingPathComponent("\(track.id).mp3")
-            if FileManager.default.fileExists(atPath: cachedURL.path) {
+            if let cachedURL = MacAudioCacheStore.shared.cachedAudioURL(
+                for: track.id,
+                title: track.title,
+                artist: track.artist
+            ) {
                 completedFileByTrackID[track.id] = cachedURL
                 if !uncommittedTrackIDs.contains(track.id) {
                     uncommittedTrackIDs.append(track.id)
@@ -1496,12 +2264,19 @@ final class AppCoordinator: ObservableObject {
 
         let matchingNow = activeMatchTasks.count
         let downloadingNow = activeDownloadTasks.count
+        let readyToDownload = pendingDownloadQueue.count
+        let waitingCount = pendingMatchQueue.count
         let sub: String = {
             if isFlushingToIPod {
-                return "Writing tracks & playlists to iPod database…"
+                return "Saving songs & playlists to iPod…"
             }
-            if matchingNow > 0 || downloadingNow > 0 {
-                return "\(downloadingNow) downloading • \(matchingNow) matching in parallel"
+            var parts: [String] = []
+            if downloadingNow > 0 { parts.append("\(downloadingNow) downloading") }
+            if matchingNow > 0 { parts.append("\(matchingNow) searching YouTube") }
+            if readyToDownload > 0 { parts.append("\(readyToDownload) matched") }
+            if waitingCount > 0 && parts.count < 3 { parts.append("\(waitingCount) queued") }
+            if !parts.isEmpty {
+                return parts.joined(separator: " · ")
             }
             return "\(doneCount) of \(total) ready"
         }()
@@ -1540,6 +2315,7 @@ final class AppCoordinator: ObservableObject {
                     await MainActor.run {
                         guard let self else { return }
                         self.activeMatchTasks.removeValue(forKey: trackID)
+                        self.perTrackStages[trackID] = .matched
                         self.pendingDownloadQueue.append((trackID, candidates))
                         self.refreshActiveSyncSummary()
                         self.pumpLivePipeline()
@@ -1562,12 +2338,12 @@ final class AppCoordinator: ObservableObject {
 
         // 2. Fill Stage 2 Audio Download + 4th-Gen 192 kbps MP3 Normalization slots
         let stripArtwork = !(activeDevice?.supportsArtwork ?? false)
-        let cacheDir = Self.persistentMP3CacheDir
 
         while activeDownloadTasks.count < maxConcurrentDownloaders, !pendingDownloadQueue.isEmpty {
             let (trackID, candidates) = pendingDownloadQueue.removeFirst()
             guard let track = pipelineTracksByID[trackID] else { continue }
             perTrackStages[trackID] = .downloading(progress: 0.0)
+            let destPlaylists = targetCachePlaylists(for: trackID)
 
             let downloader = self.downloader
             let weakCoordinator = self
@@ -1596,14 +2372,15 @@ final class AppCoordinator: ObservableObject {
 
                     if Task.isCancelled { return }
 
-                    let cachedDest = cacheDir.appendingPathComponent("\(trackID).mp3")
-                    if FileManager.default.fileExists(atPath: cachedDest.path) {
-                        try? FileManager.default.removeItem(at: cachedDest)
-                    }
-                    try FileManager.default.copyItem(at: dl.localFileURL, to: cachedDest)
+                    let cachedDest = try MacAudioCacheStore.shared.storeDownloadedTrack(
+                        sourceFileURL: dl.localFileURL,
+                        track: track,
+                        targetPlaylists: destPlaylists
+                    )
 
                     await MainActor.run {
                         guard let self else { return }
+                        self.refreshCachedMacTrackIDs()
                         self.activeDownloadTasks.removeValue(forKey: trackID)
                         self.completedFileByTrackID[trackID] = cachedDest
                         if !self.uncommittedTrackIDs.contains(trackID) {
@@ -1686,13 +2463,15 @@ final class AppCoordinator: ObservableObject {
                         year: track.releaseYear.map { UInt32(max(0, $0)) },
                         durationMS: UInt32(max(0, track.durationMS)),
                         isPodcast: false,
-                        spotifyTrackID: track.id
+                        spotifyTrackID: track.id,
+                        artworkURL: track.albumArtURL
                     )
                 ))
             }
         }
 
         let tracksLookup = pipelineTracksByID
+        let shouldWriteColorArtwork = isFinalDrain && shouldSyncAlbumArtworkToIPod
         let store = IPodLibraryStore(device: device)
 
         Task {
@@ -1736,9 +2515,27 @@ final class AppCoordinator: ObservableObject {
                                 name: playlist.name,
                                 orderedTrackDBIDs: dbids
                             )
+                            let playlistTrackPairs: [(String, String, String)] = ids.compactMap { id in
+                                guard let t = tracksLookup[id] else { return nil }
+                                return (id, t.title, t.artist)
+                            }
+                            MacAudioCacheStore.shared.recordDownloadedPlaylist(
+                                spotifyPlaylistID: playlist.id,
+                                name: playlist.name,
+                                tracks: playlistTrackPairs
+                            )
                         case .createCustom(let name, let ids):
                             let dbids = resolveOrderedDBIDs(for: ids, snap: workingSnap)
                             workingSnap = try store.createCustomPlaylist(name: name, trackDBIDs: dbids)
+                            let playlistTrackPairs: [(String, String, String)] = ids.compactMap { id in
+                                guard let t = tracksLookup[id] else { return nil }
+                                return (id, t.title, t.artist)
+                            }
+                            MacAudioCacheStore.shared.recordDownloadedPlaylist(
+                                spotifyPlaylistID: nil,
+                                name: name,
+                                tracks: playlistTrackPairs
+                            )
                         case .appendCustom(let plID, let ids):
                             let dbids = resolveOrderedDBIDs(for: ids, snap: workingSnap)
                             if let existingPL = workingSnap.userPlaylists.first(where: { $0.id == plID }) {
@@ -1746,6 +2543,43 @@ final class AppCoordinator: ObservableObject {
                                 let set = Set(merged)
                                 for id in dbids where !set.contains(id) { merged.append(id) }
                                 workingSnap = try store.updatePlaylist(id: plID, name: nil, trackDBIDs: merged)
+                                let playlistTrackPairs: [(String, String, String)] = ids.compactMap { id in
+                                    guard let t = tracksLookup[id] else { return nil }
+                                    return (id, t.title, t.artist)
+                                }
+                                MacAudioCacheStore.shared.recordDownloadedPlaylist(
+                                    spotifyPlaylistID: nil,
+                                    name: existingPL.name,
+                                    tracks: playlistTrackPairs
+                                )
+                            }
+                        }
+                    }
+
+                    // Also warm Mac artwork cache for newly imported tracks, and if `Sync Album Artwork to iPod` is enabled
+                    // (on color-screen Click-Wheel iPods), generate `iPod_Control/Artwork/ArtworkDB` + RGB565 `.ithmb` automatically!
+                    var coverURLsByDBID: [UInt64: URL] = [:]
+                    for tr in workingSnap.musicTracks {
+                        if let str = workingSnap.meta.artworkURLByDBID[String(tr.dbid)], let u = URL(string: str) {
+                            coverURLsByDBID[tr.dbid] = u
+                        }
+                    }
+                    if shouldWriteColorArtwork && !coverURLsByDBID.isEmpty {
+                        var localFilesByDBID: [UInt64: URL] = [:]
+                        for (dbid, remote) in coverURLsByDBID {
+                            if let local = await ArtworkDiskCache.shared.ensureCachedFile(for: remote) {
+                                localFilesByDBID[dbid] = local
+                            }
+                        }
+                        workingSnap = try store.syncColorIPodArtworkDatabase(
+                            imageFileByDBID: localFilesByDBID,
+                            enabled: true
+                        )
+                    } else if !importPairs.isEmpty {
+                        let newArtURLs = importPairs.compactMap(\.1.artworkURL)
+                        Task.detached(priority: .utility) {
+                            for u in Set(newArtURLs) {
+                                _ = await ArtworkDiskCache.shared.ensureCachedFile(for: u)
                             }
                         }
                     }
@@ -1761,6 +2595,7 @@ final class AppCoordinator: ObservableObject {
             switch result {
             case .success(let (addedNow, finalSnap)):
                 self.snapshot = finalSnap
+                self.refreshCachedMacTrackIDs()
                 self.deviceMonitor.rescan()
                 let hasMoreWork = !self.pendingMatchQueue.isEmpty
                     || !self.activeMatchTasks.isEmpty
