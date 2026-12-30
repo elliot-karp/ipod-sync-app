@@ -70,6 +70,92 @@ public struct SpotifyPlaylist: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public struct SpotifyAlbum: Codable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let uri: String
+    public let name: String
+    public let artist: String
+    public let artists: [String]
+    public let releaseYear: Int?
+    public let trackCount: Int
+    public let imageURL: URL?
+    public let albumType: String?
+    public let spotifyURL: URL?
+
+    public init(
+        id: String,
+        uri: String? = nil,
+        name: String,
+        artist: String,
+        artists: [String]? = nil,
+        releaseYear: Int? = nil,
+        trackCount: Int,
+        imageURL: URL? = nil,
+        albumType: String? = nil,
+        spotifyURL: URL? = nil
+    ) {
+        self.id = id
+        self.uri = uri ?? "spotify:album:\(id)"
+        self.name = name
+        self.artist = artist
+        self.artists = artists ?? [artist]
+        self.releaseYear = releaseYear
+        self.trackCount = trackCount
+        self.imageURL = imageURL
+        self.albumType = albumType
+        self.spotifyURL = spotifyURL ?? URL(string: "https://open.spotify.com/album/\(id)")
+    }
+
+    public var displayTypeLabel: String {
+        switch albumType?.lowercased() {
+        case "single":
+            return trackCount >= 4 ? "EP" : "Single"
+        case "compilation":
+            return "Compilation"
+        default:
+            return "Album"
+        }
+    }
+
+    /// Parses a Spotify album ID from an `open.spotify.com/album/...` URL, `spotify:album:...` URI, or raw 22-char ID.
+    public static func extractAlbumID(from input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if trimmed.hasPrefix("spotify:album:") {
+            let candidate = String(trimmed.dropFirst("spotify:album:".count))
+                .split(separator: ":")
+                .first
+                .map(String.init) ?? ""
+            return isValidBase62ID(candidate) ? candidate : nil
+        }
+
+        if let url = URL(string: trimmed),
+           let host = url.host?.lowercased(),
+           host.contains("spotify.com") {
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if let idx = parts.firstIndex(of: "album"), idx + 1 < parts.count {
+                let candidate = parts[idx + 1]
+                return isValidBase62ID(candidate) ? candidate : nil
+            }
+        }
+
+        if isValidBase62ID(trimmed) {
+            return trimmed
+        }
+        return nil
+    }
+
+    private static func isValidBase62ID(_ value: String) -> Bool {
+        guard (16...32).contains(value.count) else { return false }
+        return value.unicodeScalars.allSatisfy {
+            ($0 >= "0" && $0 <= "9")
+                || ($0 >= "A" && $0 <= "Z")
+                || ($0 >= "a" && $0 <= "z")
+        }
+    }
+}
+
 public struct SpotifyTrack: Codable, Identifiable, Hashable, Sendable {
     public let id: String
     public let uri: String
@@ -78,6 +164,7 @@ public struct SpotifyTrack: Codable, Identifiable, Hashable, Sendable {
     public let primaryArtist: String
     public let artists: [String]
     public let album: String
+    public let albumID: String?
     public let albumArtist: String?
     public let trackNumber: Int
     public let trackCount: Int?
@@ -97,6 +184,7 @@ public struct SpotifyTrack: Codable, Identifiable, Hashable, Sendable {
         primaryArtist: String,
         artists: [String],
         album: String,
+        albumID: String? = nil,
         albumArtist: String? = nil,
         trackNumber: Int = 1,
         trackCount: Int? = nil,
@@ -115,6 +203,7 @@ public struct SpotifyTrack: Codable, Identifiable, Hashable, Sendable {
         self.primaryArtist = primaryArtist
         self.artists = artists
         self.album = album
+        self.albumID = albumID
         self.albumArtist = albumArtist
         self.trackNumber = trackNumber
         self.trackCount = trackCount
@@ -248,9 +337,107 @@ public enum SpotifyAPIParser {
         )
     }
 
+    public static func decodeSavedAlbumsPage(from data: Data) throws -> Page<SpotifyAlbum> {
+        let raw = try JSONDecoder().decode(RawPage<FailableDecodable<RawSavedAlbumEnvelope>>.self, from: data)
+        var albums: [SpotifyAlbum] = []
+        albums.reserveCapacity(raw.items?.count ?? 0)
+
+        for entry in raw.items ?? [] {
+            guard let envelope = entry.value,
+                  let rawAlbum = envelope.album,
+                  let album = convertRawAlbum(rawAlbum) else {
+                continue
+            }
+            albums.append(album)
+        }
+
+        return Page(
+            items: albums,
+            total: max(0, raw.total ?? albums.count),
+            limit: raw.limit ?? 50,
+            offset: raw.offset ?? 0,
+            nextURL: raw.next.flatMap(URL.init(string:))
+        )
+    }
+
+    public static func decodeAlbumDetail(from data: Data) throws -> (album: SpotifyAlbum, tracks: [SpotifyTrack], nextTrackPageURL: URL?) {
+        let raw = try JSONDecoder().decode(RawAlbum.self, from: data)
+        guard let album = convertRawAlbum(raw) else {
+            throw SpotifyError.decodingFailed("Missing album id or name")
+        }
+
+        var tracks: [SpotifyTrack] = []
+        if let rawTracksPage = raw.tracks {
+            tracks.reserveCapacity(rawTracksPage.items?.count ?? 0)
+            for entry in rawTracksPage.items ?? [] {
+                guard let rawTrack = entry.value,
+                      let track = convertRawTrack(rawTrack, fallbackAlbum: album) else {
+                    continue
+                }
+                tracks.append(track)
+            }
+            let nextURL = rawTracksPage.next.flatMap(URL.init(string:))
+            return (album, tracks, nextURL)
+        }
+        return (album, tracks, nil)
+    }
+
+    public static func decodeAlbumTracksPage(from data: Data, album: SpotifyAlbum) throws -> Page<SpotifyTrack> {
+        let raw = try JSONDecoder().decode(RawPage<FailableDecodable<RawTrack>>.self, from: data)
+        var tracks: [SpotifyTrack] = []
+        tracks.reserveCapacity(raw.items?.count ?? 0)
+
+        for entry in raw.items ?? [] {
+            guard let rawTrack = entry.value,
+                  let track = convertRawTrack(rawTrack, fallbackAlbum: album) else {
+                continue
+            }
+            tracks.append(track)
+        }
+
+        return Page(
+            items: tracks,
+            total: max(0, raw.total ?? tracks.count),
+            limit: raw.limit ?? 50,
+            offset: raw.offset ?? 0,
+            nextURL: raw.next.flatMap(URL.init(string:))
+        )
+    }
+
     // MARK: - Internal Helpers
 
-    private static func convertRawTrack(_ raw: RawTrack) -> SpotifyTrack? {
+    private static func convertRawAlbum(_ raw: RawAlbum) -> SpotifyAlbum? {
+        guard let id = raw.id?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            return nil
+        }
+        let rawName = raw.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = rawName.isEmpty ? "Untitled Album" : rawName
+
+        let artistNames = raw.artists?.compactMap { artist -> String? in
+            let trimmed = artist.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        } ?? []
+        let joinedArtists = artistNames.isEmpty ? "Unknown Artist" : artistNames.joined(separator: ", ")
+        let trackCount = max(0, raw.total_tracks ?? raw.tracks?.total ?? raw.tracks?.items?.count ?? 0)
+        let spotifyURL = raw.external_urls?.spotify.flatMap(URL.init(string:))
+            ?? URL(string: "https://open.spotify.com/album/\(id)")
+
+        return SpotifyAlbum(
+            id: id,
+            uri: raw.uri ?? "spotify:album:\(id)",
+            name: name,
+            artist: joinedArtists,
+            artists: artistNames.isEmpty ? [joinedArtists] : artistNames,
+            releaseYear: parseReleaseYear(raw.release_date),
+            trackCount: trackCount,
+            imageURL: bestImageURL(from: raw.images),
+            albumType: raw.album_type,
+            spotifyURL: spotifyURL
+        )
+    }
+
+    private static func convertRawTrack(_ raw: RawTrack, fallbackAlbum: SpotifyAlbum? = nil) -> SpotifyTrack? {
         if raw.is_local == true {
             return nil
         }
@@ -297,15 +484,32 @@ public enum SpotifyAPIParser {
         let joinedArtists = artistNames.joined(separator: ", ")
 
         let albumNameTrimmed = raw.album?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let albumName = albumNameTrimmed.isEmpty ? "Unknown Album" : albumNameTrimmed
+        let albumName: String
+        if !albumNameTrimmed.isEmpty {
+            albumName = albumNameTrimmed
+        } else if let fallbackAlbum {
+            albumName = fallbackAlbum.name
+        } else {
+            albumName = "Unknown Album"
+        }
+
+        let rawAlbumID = raw.album?.id?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let albumID = (rawAlbumID?.isEmpty == false) ? rawAlbumID : fallbackAlbum?.id
 
         let albumArtists = raw.album?.artists?.compactMap { artist -> String? in
             let trimmed = artist.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? nil : trimmed
         } ?? []
-        let albumArtist = albumArtists.isEmpty ? primaryArtist : albumArtists.joined(separator: ", ")
+        let albumArtist: String
+        if !albumArtists.isEmpty {
+            albumArtist = albumArtists.joined(separator: ", ")
+        } else if let fallbackAlbum {
+            albumArtist = fallbackAlbum.artist
+        } else {
+            albumArtist = primaryArtist
+        }
 
-        let releaseYear = parseReleaseYear(raw.album?.release_date)
+        let releaseYear = parseReleaseYear(raw.album?.release_date) ?? fallbackAlbum?.releaseYear
         let isrc = raw.external_ids?.isrc?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedISRC = (isrc?.isEmpty == false) ? isrc : nil
 
@@ -319,6 +523,9 @@ public enum SpotifyAPIParser {
             if let total = raw.album?.total_tracks, total > 0 {
                 return total
             }
+            if let fallbackTotal = fallbackAlbum?.trackCount, fallbackTotal > 0 {
+                return fallbackTotal
+            }
             return nil
         }()
 
@@ -330,6 +537,7 @@ public enum SpotifyAPIParser {
             primaryArtist: primaryArtist,
             artists: artistNames,
             album: albumName,
+            albumID: albumID,
             albumArtist: albumArtist,
             trackNumber: trackNumber,
             trackCount: trackCount,
@@ -337,7 +545,7 @@ public enum SpotifyAPIParser {
             releaseYear: releaseYear,
             durationMS: durationMS,
             isrc: normalizedISRC,
-            albumArtURL: bestImageURL(from: raw.album?.images),
+            albumArtURL: bestImageURL(from: raw.album?.images) ?? fallbackAlbum?.imageURL,
             spotifyURL: spotifyURL,
             explicit: raw.explicit ?? false
         )
@@ -453,13 +661,22 @@ private struct RawArtist: Decodable {
     let name: String?
 }
 
+private struct RawSavedAlbumEnvelope: Decodable {
+    let added_at: String?
+    let album: RawAlbum?
+}
+
 private struct RawAlbum: Decodable {
     let id: String?
+    let uri: String?
     let name: String?
+    let album_type: String?
     let artists: [RawArtist]?
     let images: [RawImage]?
     let release_date: String?
     let total_tracks: Int?
+    let external_urls: RawExternalURLs?
+    let tracks: RawPage<FailableDecodable<RawTrack>>?
 }
 
 private struct RawExternalIDs: Decodable {

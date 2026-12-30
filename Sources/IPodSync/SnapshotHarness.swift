@@ -88,6 +88,13 @@ enum SnapshotHarness {
                     ]
                 )
                 app.player.setSnapshotPlayback(track: fx.sampleTracks.first, isPlaying: true, currentTime: 86, duration: 243)
+            }),
+            ("09-spotify-album", CGSize(width: 1180, height: 740), false, false, true, { app, fx in
+                app.selection = .spotifyAlbum("sp-al-1")
+                app.previousSelectionBeforeAlbum = .spotifyPlaylist("sp-pl-1")
+                app.isSyncQueuePanelExpanded = false
+                app.isSettingsPresented = false
+                app.player.setSnapshotPlayback(track: fx.sampleTracks[1], isPlaying: true, currentTime: 42, duration: 257)
             })
         ]
 
@@ -102,6 +109,8 @@ enum SnapshotHarness {
                     spotifyUser: showOnboarding ? nil : fixture.user,
                     spotifyPlaylists: showOnboarding ? [] : fixture.spotifyPlaylists,
                     tracksByPlaylistID: showOnboarding ? [:] : fixture.tracksByPlaylistID,
+                    spotifyAlbums: showOnboarding ? [] : fixture.spotifyAlbums,
+                    tracksByAlbumID: showOnboarding ? [:] : fixture.tracksByAlbumID,
                     activeSync: includeSync ? fixture.activeSync : nil,
                     syncQueueTracks: includeSync ? fixture.queueTracks : [],
                     perTrackStages: includeSync ? fixture.stages : [:],
@@ -170,6 +179,8 @@ enum SnapshotHarness {
         let user: SpotifyUser
         let spotifyPlaylists: [SpotifyPlaylist]
         let tracksByPlaylistID: [String: [SpotifyTrack]]
+        let spotifyAlbums: [SpotifyAlbum]
+        let tracksByAlbumID: [String: [SpotifyTrack]]
         let activeSync: ActiveSyncState
         let queueTracks: [SpotifyTrack]
         let stages: [String: TrackDownloadStage]
@@ -284,6 +295,18 @@ enum SnapshotHarness {
             trackProgress: 0.64
         )
 
+        let spAlbums: [SpotifyAlbum] = [
+            SpotifyAlbum(id: "sp-al-1", name: "Rumours", artist: "Fleetwood Mac", releaseYear: 1977, trackCount: 4, albumType: "album"),
+            SpotifyAlbum(id: "sp-al-2", name: "Blonde", artist: "Frank Ocean", releaseYear: 2016, trackCount: 17, albumType: "album"),
+            SpotifyAlbum(id: "sp-al-3", name: "Currents", artist: "Tame Impala", releaseYear: 2015, trackCount: 13, albumType: "album"),
+        ]
+        let spAlbumTracks: [SpotifyTrack] = [
+            SpotifyTrack(id: "sp-al-t1", uri: "spotify:track:alt1", title: "Second Hand News", artist: "Fleetwood Mac", primaryArtist: "Fleetwood Mac", artists: ["Fleetwood Mac"], album: "Rumours", albumID: "sp-al-1", albumArtist: "Fleetwood Mac", trackNumber: 1, trackCount: 4, discNumber: 1, releaseYear: 1977, durationMS: 176_000),
+            SpotifyTrack(id: "sp-t-2", uri: "spotify:track:2", title: "Dreams", artist: "Fleetwood Mac", primaryArtist: "Fleetwood Mac", artists: ["Fleetwood Mac"], album: "Rumours", albumID: "sp-al-1", albumArtist: "Fleetwood Mac", trackNumber: 2, trackCount: 4, discNumber: 1, releaseYear: 1977, durationMS: 257_000),
+            SpotifyTrack(id: "sp-al-t3", uri: "spotify:track:alt3", title: "Never Going Back Again", artist: "Fleetwood Mac", primaryArtist: "Fleetwood Mac", artists: ["Fleetwood Mac"], album: "Rumours", albumID: "sp-al-1", albumArtist: "Fleetwood Mac", trackNumber: 3, trackCount: 4, discNumber: 1, releaseYear: 1977, durationMS: 134_000),
+            SpotifyTrack(id: "sp-al-t4", uri: "spotify:track:alt4", title: "The Chain", artist: "Fleetwood Mac", primaryArtist: "Fleetwood Mac", artists: ["Fleetwood Mac"], album: "Rumours", albumID: "sp-al-1", albumArtist: "Fleetwood Mac", trackNumber: 4, trackCount: 4, discNumber: 1, releaseYear: 1977, durationMS: 270_000),
+        ]
+
         return Fixture(
             device: device,
             snapshot: snapshot,
@@ -291,6 +314,8 @@ enum SnapshotHarness {
             user: user,
             spotifyPlaylists: spPlaylists,
             tracksByPlaylistID: ["sp-pl-1": spTracks],
+            spotifyAlbums: spAlbums,
+            tracksByAlbumID: ["sp-al-1": spAlbumTracks],
             activeSync: activeSync,
             queueTracks: queueTracks,
             stages: stages

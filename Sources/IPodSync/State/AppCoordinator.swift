@@ -11,6 +11,7 @@ enum SidebarSelection: Hashable {
     case ipodPlaylist(UInt64)
     case spotifyConnect
     case spotifyPlaylist(String)
+    case spotifyAlbum(String)
 }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
@@ -125,7 +126,9 @@ final class AppCoordinator: ObservableObject {
     @Published var selectedSettingsTab: SettingsTab = .appearance
     @Published var toast: ToastMessage?
     @Published var showNewPlaylistSheet: Bool = false
+    @Published var showOpenSpotifyAlbumSheet: Bool = false
     @Published var showRestoreFromMacLibrarySheet: Bool = false
+    @Published var previousSelectionBeforeAlbum: SidebarSelection?
     @Published var renamePlaylistTarget: IPodPlaylist?
     @Published var confirmDeletePlaylistWithSongs: IPodPlaylist?
     @Published var pendingMirroredSyncPrompt: PendingMirroredSyncPrompt?
@@ -143,18 +146,25 @@ final class AppCoordinator: ObservableObject {
     @Published private(set) var cachedMacArtistTitleKeys: Set<String> = []
     @Published private(set) var downloadedMacPlaylistIDs: Set<String> = []
     @Published private(set) var downloadedMacPlaylistCounts: [String: Int] = [:]
+    @Published private(set) var downloadedMacAlbumIDs: Set<String> = []
+    @Published private(set) var downloadedMacAlbumCounts: [String: Int] = [:]
     @Published private(set) var macLibraryDirectory: URL = MacAudioCacheStore.shared.rootDirectory
 
     // MARK: - Spotify State
     @Published private(set) var spotifyUser: SpotifyUser?
     @Published private(set) var spotifyPlaylists: [SpotifyPlaylist] = []
+    @Published private(set) var spotifyAlbums: [SpotifyAlbum] = []
+    @Published private(set) var albumDetailsByID: [String: SpotifyAlbum] = [:]
     @Published private(set) var tracksByPlaylistID: [String: [SpotifyTrack]] = [:]
+    @Published private(set) var tracksByAlbumID: [String: [SpotifyTrack]] = [:]
     @Published private(set) var nextTrackPageURLByPlaylistID: [String: URL] = [:]
     @Published private(set) var totalTracksByPlaylistID: [String: Int] = [:]
     @Published private(set) var loadingPlaylistIDs: Set<String> = []
+    @Published private(set) var loadingAlbumIDs: Set<String> = []
     @Published private(set) var loadingMorePlaylistIDs: Set<String> = []
     @Published private(set) var isAuthenticatingSpotify: Bool = false
     @Published private(set) var isLoadingSpotifyPlaylists: Bool = false
+    @Published private(set) var isLoadingSpotifyAlbums: Bool = false
     @Published var customClientIDInput: String = UserDefaults.standard.string(forKey: SpotifyPKCEAuth.customClientIDDefaultsKey) ?? ""
 
     // MARK: - Sync & Download Progress State
@@ -174,6 +184,7 @@ final class AppCoordinator: ObservableObject {
     // Live 2-Stage Appendable Pipeline State (8 parallel matchers -> 6 parallel downloaders)
     private enum QueuedPlaylistIntent {
         case mirrorSpotify(playlist: SpotifyPlaylist, orderedTrackIDs: [String])
+        case saveAlbum(album: SpotifyAlbum, orderedTrackIDs: [String], asPlaylist: Bool)
         case createCustom(name: String, orderedTrackIDs: [String])
         case appendCustom(playlistID: UInt64, orderedTrackIDs: [String])
     }
@@ -189,6 +200,7 @@ final class AppCoordinator: ObservableObject {
     private var pendingPlaylistIntents: [QueuedPlaylistIntent] = []
     private var historicalPlaylistIntents: [QueuedPlaylistIntent] = []
     private var isFlushingToIPod: Bool = false
+    private var macOnlySyncSession: Bool = false
 
     init(snapshotMode: Bool = false) {
         let args = CommandLine.arguments
@@ -234,6 +246,8 @@ final class AppCoordinator: ObservableObject {
         spotifyUser: SpotifyUser?,
         spotifyPlaylists: [SpotifyPlaylist],
         tracksByPlaylistID: [String: [SpotifyTrack]],
+        spotifyAlbums: [SpotifyAlbum] = [],
+        tracksByAlbumID: [String: [SpotifyTrack]] = [:],
         activeSync: ActiveSyncState? = nil,
         activeBackup: ActiveBackupState? = nil,
         syncQueueTracks: [SpotifyTrack] = [],
@@ -245,6 +259,9 @@ final class AppCoordinator: ObservableObject {
         self.spotifyUser = spotifyUser
         self.spotifyPlaylists = spotifyPlaylists
         self.tracksByPlaylistID = tracksByPlaylistID
+        self.spotifyAlbums = spotifyAlbums
+        self.albumDetailsByID = Dictionary(uniqueKeysWithValues: spotifyAlbums.map { ($0.id, $0) })
+        self.tracksByAlbumID = tracksByAlbumID
         self.activeSync = activeSync
         self.activeBackup = activeBackup
         self.syncQueueTracks = syncQueueTracks
@@ -548,6 +565,69 @@ final class AppCoordinator: ObservableObject {
             isSyncedToIPod: isLinkedOnIPod,
             cachedOnMacCount: max(folderCount, isLinkedOnIPod ? total : 0),
             onIPodCount: isLinkedOnIPod ? total : 0,
+            totalCount: total
+        )
+    }
+
+    func resolvedSpotifyAlbum(for id: String) -> SpotifyAlbum? {
+        albumDetailsByID[id] ?? spotifyAlbums.first(where: { $0.id == id })
+    }
+
+    func syncSummary(for album: SpotifyAlbum) -> SpotifyPlaylistSyncSummary {
+        let isDownloadedAlbumOnMac = downloadedMacAlbumIDs.contains(album.id)
+        let loaded = tracksByAlbumID[album.id] ?? []
+        let total = max(loaded.count, album.trackCount)
+
+        if !loaded.isEmpty {
+            let onIPod = activeDevice != nil ? loaded.filter { isSpotifyTrackOnIPod($0) }.count : 0
+            let onMac = loaded.filter { isSpotifyTrackCachedOnMac($0) }.count
+            let allOnMac = onMac >= loaded.count && !loaded.isEmpty
+            let allOnIPod = activeDevice != nil && onIPod >= loaded.count && !loaded.isEmpty
+            guard isDownloadedAlbumOnMac || allOnMac || allOnIPod else {
+                return SpotifyPlaylistSyncSummary(
+                    isDownloadedOnMac: false,
+                    isSyncedToIPod: false,
+                    cachedOnMacCount: onMac,
+                    onIPodCount: onIPod,
+                    totalCount: total
+                )
+            }
+            return SpotifyPlaylistSyncSummary(
+                isDownloadedOnMac: isDownloadedAlbumOnMac || allOnMac || allOnIPod,
+                isSyncedToIPod: allOnIPod,
+                cachedOnMacCount: max(onMac, max(onIPod, downloadedMacAlbumCounts[album.id] ?? 0)),
+                onIPodCount: onIPod,
+                totalCount: total
+            )
+        }
+
+        // Also check iPod tracks by album name + artist when album tracks aren't loaded yet
+        let ipodAlbumMatches: Int = {
+            guard activeDevice != nil else { return 0 }
+            let targetAlbum = album.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !targetAlbum.isEmpty else { return 0 }
+            return snapshot.musicTracks.filter { tr in
+                (tr.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == targetAlbum
+            }.count
+        }()
+        let allOnIPodByMeta = activeDevice != nil && total > 0 && ipodAlbumMatches >= total
+
+        guard isDownloadedAlbumOnMac || allOnIPodByMeta else {
+            return SpotifyPlaylistSyncSummary(
+                isDownloadedOnMac: false,
+                isSyncedToIPod: false,
+                cachedOnMacCount: 0,
+                onIPodCount: ipodAlbumMatches,
+                totalCount: total
+            )
+        }
+
+        let folderCount = downloadedMacAlbumCounts[album.id] ?? 0
+        return SpotifyPlaylistSyncSummary(
+            isDownloadedOnMac: true,
+            isSyncedToIPod: allOnIPodByMeta,
+            cachedOnMacCount: max(folderCount, allOnIPodByMeta ? total : 0),
+            onIPodCount: ipodAlbumMatches,
             totalCount: total
         )
     }
@@ -1336,14 +1416,22 @@ final class AppCoordinator: ObservableObject {
             await spotifyClient.signOut()
             self.spotifyUser = nil
             self.spotifyPlaylists = []
+            self.spotifyAlbums = []
+            self.albumDetailsByID = [:]
             self.tracksByPlaylistID = [:]
+            self.tracksByAlbumID = [:]
             self.nextTrackPageURLByPlaylistID = [:]
             self.totalTracksByPlaylistID = [:]
+            self.loadingAlbumIDs = []
             self.loadingMorePlaylistIDs = []
+            self.previousSelectionBeforeAlbum = nil
             self.pendingMirroredSyncPrompt = nil
             self.pendingPlaylistRenames = []
-            if case .spotifyPlaylist = selection {
+            switch selection {
+            case .spotifyPlaylist, .spotifyAlbum:
                 selection = .spotifyConnect
+            default:
+                break
             }
             showToast("Disconnected Spotify account", kind: .info)
         }
@@ -1353,7 +1441,11 @@ final class AppCoordinator: ObservableObject {
         if demoSpotifyMode { return }
         guard spotifyUser != nil else { return }
         isLoadingSpotifyPlaylists = true
-        defer { isLoadingSpotifyPlaylists = false }
+        isLoadingSpotifyAlbums = true
+        defer {
+            isLoadingSpotifyPlaylists = false
+            isLoadingSpotifyAlbums = false
+        }
         do {
             let lists = try await spotifyClient.fetchPlaylists()
             self.spotifyPlaylists = lists
@@ -1362,6 +1454,88 @@ final class AppCoordinator: ObservableObject {
             prefetchPlaylistTracksForMissingCounts(lists)
         } catch {
             showToast("Spotify playlist refresh failed: \(error.localizedDescription)", kind: .error)
+        }
+
+        do {
+            let albums = try await spotifyClient.fetchSavedAlbums()
+            self.spotifyAlbums = albums
+            for al in albums {
+                self.albumDetailsByID[al.id] = al
+            }
+        } catch {
+            // Keep playlists usable even if saved albums fails transiently
+            if self.spotifyAlbums.isEmpty {
+                showToast("Could not load saved albums: \(error.localizedDescription)", kind: .info)
+            }
+        }
+    }
+
+    func loadAlbumTracksIfNeeded(for album: SpotifyAlbum, forceReload: Bool = false) {
+        if demoSpotifyMode { return }
+        if !forceReload, tracksByAlbumID[album.id] != nil { return }
+        guard !loadingAlbumIDs.contains(album.id) else { return }
+
+        loadingAlbumIDs.insert(album.id)
+        Task {
+            defer { self.loadingAlbumIDs.remove(album.id) }
+            do {
+                let (fullAlbum, tracks) = try await spotifyClient.fetchAlbumWithTracks(id: album.id)
+                self.albumDetailsByID[fullAlbum.id] = fullAlbum
+                self.tracksByAlbumID[fullAlbum.id] = tracks
+                self.harvestArtworkForLoadedSpotifyTracks(tracks)
+            } catch {
+                showToast("Could not load “\(album.name)”: \(error.localizedDescription)", kind: .error)
+            }
+        }
+    }
+
+    func openSpotifyAlbum(
+        id: String,
+        previewTitle: String? = nil,
+        previewArtist: String? = nil,
+        previewArtURL: URL? = nil,
+        from sourceSelection: SidebarSelection? = nil
+    ) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if let sourceSelection, sourceSelection != .spotifyAlbum(trimmed) {
+            self.previousSelectionBeforeAlbum = sourceSelection
+        } else if sourceSelection == nil {
+            self.previousSelectionBeforeAlbum = nil
+        }
+
+        if let existing = resolvedSpotifyAlbum(for: trimmed) {
+            self.selection = .spotifyAlbum(trimmed)
+            loadAlbumTracksIfNeeded(for: existing)
+            return
+        }
+
+        // Seed immediate placeholder while full album details + tracklist load from Spotify
+        let placeholder = SpotifyAlbum(
+            id: trimmed,
+            name: previewTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? previewTitle! : "Loading Album…",
+            artist: previewArtist?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? previewArtist! : "Spotify",
+            trackCount: 0,
+            imageURL: previewArtURL
+        )
+        self.albumDetailsByID[trimmed] = placeholder
+        self.selection = .spotifyAlbum(trimmed)
+        loadAlbumTracksIfNeeded(for: placeholder, forceReload: true)
+    }
+
+    func openSpotifyAlbum(fromInput input: String) {
+        guard let albumID = SpotifyAlbum.extractAlbumID(from: input) else {
+            showToast("Paste a Spotify album link (open.spotify.com/album/…) or URI", kind: .error)
+            return
+        }
+        openSpotifyAlbum(id: albumID, from: selection)
+    }
+
+    func navigateBackFromAlbum() {
+        if let prev = previousSelectionBeforeAlbum {
+            selection = prev
+            previousSelectionBeforeAlbum = nil
         }
     }
 
@@ -1525,6 +1699,24 @@ final class AppCoordinator: ObservableObject {
                 }) || trackIDs.contains(where: { isSpotifyTrackActivelySyncing($0) })
                 if stillActive {
                     ids.insert(pl.id)
+                }
+            }
+        }
+        return ids
+    }
+
+    /// Set of Spotify album IDs currently being synced/saved in the active pipeline.
+    var activelySyncingSpotifyAlbumIDs: Set<String> {
+        guard activeSync != nil else { return [] }
+        var ids = Set<String>()
+        for intent in historicalPlaylistIntents {
+            if case .saveAlbum(let al, let trackIDs, _) = intent {
+                let stillActive = pendingPlaylistIntents.contains(where: {
+                    if case .saveAlbum(let a, _, _) = $0 { return a.id == al.id }
+                    return false
+                }) || trackIDs.contains(where: { isSpotifyTrackActivelySyncing($0) })
+                if stillActive {
+                    ids.insert(al.id)
                 }
             }
         }
@@ -1879,6 +2071,118 @@ final class AppCoordinator: ObservableObject {
         )
     }
 
+    /// Saves a Spotify playlist's songs to the unified Mac Library (`~/Music/iPod Sync/Playlists/<Name>/`) even when no iPod is plugged in.
+    func saveSpotifyPlaylistToMac(_ playlist: SpotifyPlaylist) {
+        if nextTrackPageURLByPlaylistID[playlist.id] != nil {
+            showToast("Loading all songs in “\(playlist.name)” from Spotify…", kind: .info)
+            Task {
+                do {
+                    let tracks = try await spotifyClient.fetchTracks(for: playlist)
+                    self.tracksByPlaylistID[playlist.id] = tracks
+                    self.totalTracksByPlaylistID[playlist.id] = tracks.count
+                    self.nextTrackPageURLByPlaylistID.removeValue(forKey: playlist.id)
+                    if tracks.isEmpty {
+                        showToast("“\(playlist.name)” has no songs", kind: .info)
+                    } else {
+                        enqueueSpotifyTracks(
+                            tracks,
+                            headline: "Saving “\(playlist.name)” to Mac",
+                            coverURL: playlist.imageURL,
+                            intent: .mirrorSpotify(playlist: playlist, orderedTrackIDs: tracks.map(\.id)),
+                            macOnly: true
+                        )
+                    }
+                } catch {
+                    showToast("Could not load “\(playlist.name)”: \(error.localizedDescription)", kind: .error)
+                }
+            }
+            return
+        }
+        guard let tracks = tracksByPlaylistID[playlist.id], !tracks.isEmpty else {
+            showToast("Playlist has no tracks loaded yet", kind: .info)
+            return
+        }
+        enqueueSpotifyTracks(
+            tracks,
+            headline: "Saving “\(playlist.name)” to Mac",
+            coverURL: playlist.imageURL,
+            intent: .mirrorSpotify(playlist: playlist, orderedTrackIDs: tracks.map(\.id)),
+            macOnly: true
+        )
+    }
+
+    /// Syncs a Spotify album to the connected iPod (or saves it to the Mac Library when unplugged).
+    /// When `asPlaylist == true`, also creates/updates an iPod playlist named after the album.
+    func syncSpotifyAlbum(_ album: SpotifyAlbum, asPlaylist: Bool = false) {
+        let macOnly = (activeDevice == nil)
+        if asPlaylist && macOnly {
+            showToast("Plug in your iPod first to save “\(album.name)” as an iPod playlist", kind: .error)
+            return
+        }
+        guard let tracks = tracksByAlbumID[album.id], !tracks.isEmpty else {
+            showToast("Loading “\(album.name)” from Spotify…", kind: .info)
+            Task {
+                do {
+                    let (fullAlbum, fetched) = try await spotifyClient.fetchAlbumWithTracks(id: album.id)
+                    self.albumDetailsByID[fullAlbum.id] = fullAlbum
+                    self.tracksByAlbumID[fullAlbum.id] = fetched
+                    if fetched.isEmpty {
+                        showToast("“\(fullAlbum.name)” has no tracks", kind: .info)
+                    } else {
+                        self.enqueueSpotifyTracks(
+                            fetched,
+                            headline: macOnly ? "Saving “\(fullAlbum.name)” to Mac" : "Syncing “\(fullAlbum.name)”",
+                            coverURL: fullAlbum.imageURL,
+                            intent: .saveAlbum(album: fullAlbum, orderedTrackIDs: fetched.map(\.id), asPlaylist: asPlaylist),
+                            macOnly: macOnly
+                        )
+                    }
+                } catch {
+                    showToast("Could not load “\(album.name)”: \(error.localizedDescription)", kind: .error)
+                }
+            }
+            return
+        }
+
+        enqueueSpotifyTracks(
+            tracks,
+            headline: macOnly ? "Saving “\(album.name)” to Mac" : "Syncing “\(album.name)”",
+            coverURL: album.imageURL,
+            intent: .saveAlbum(album: album, orderedTrackIDs: tracks.map(\.id), asPlaylist: asPlaylist),
+            macOnly: macOnly
+        )
+    }
+
+    /// Explicitly saves a Spotify album to the unified Mac Library (`~/Music/iPod Sync/Albums/<Artist - Album>/`).
+    func saveSpotifyAlbumToMac(_ album: SpotifyAlbum) {
+        guard let tracks = tracksByAlbumID[album.id], !tracks.isEmpty else {
+            showToast("Album has no tracks loaded yet", kind: .info)
+            return
+        }
+        enqueueSpotifyTracks(
+            tracks,
+            headline: "Saving “\(album.name)” to Mac",
+            coverURL: album.imageURL,
+            intent: .saveAlbum(album: album, orderedTrackIDs: tracks.map(\.id), asPlaylist: false),
+            macOnly: true
+        )
+    }
+
+    /// Saves selected Spotify tracks directly to the unified Mac Library (`~/Music/iPod Sync/`).
+    func saveSelectedSpotifyTracksToMac(_ tracks: [SpotifyTrack], albumContext: SpotifyAlbum? = nil) {
+        guard !tracks.isEmpty else { return }
+        let intent: QueuedPlaylistIntent? = albumContext.map {
+            .saveAlbum(album: $0, orderedTrackIDs: tracks.map(\.id), asPlaylist: false)
+        }
+        enqueueSpotifyTracks(
+            tracks,
+            headline: "Saving \(tracks.count) Song\(tracks.count == 1 ? "" : "s") to Mac",
+            coverURL: albumContext?.imageURL ?? tracks.first?.albumArtURL,
+            intent: intent,
+            macOnly: true
+        )
+    }
+
     /// Cherry-picks selected Spotify songs onto the iPod (appends directly into the live queue even mid-sync).
     func syncSelectedSpotifyTracks(
         _ tracks: [SpotifyTrack],
@@ -1918,7 +2222,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     func retryFailedTrack(_ trackID: String) {
-        guard activeDevice != nil else {
+        guard activeDevice != nil || macOnlySyncSession else {
             showToast("Plug in your iPod first to retry", kind: .error)
             return
         }
@@ -1931,10 +2235,12 @@ final class AppCoordinator: ObservableObject {
             && !pendingDownloadQueue.contains(where: { $0.0 == trackID }) {
             pendingMatchQueue.append(trackID)
         }
-        // Re-queue any playlist intent that referenced this track so the playlist order updates once it downloads
+        // Re-queue any playlist or album intent that referenced this track so folders & playlists update once it downloads
         for hist in historicalPlaylistIntents {
             switch hist {
             case .mirrorSpotify(_, let ids) where ids.contains(trackID):
+                pendingPlaylistIntents.append(hist)
+            case .saveAlbum(_, let ids, _) where ids.contains(trackID):
                 pendingPlaylistIntents.append(hist)
             case .appendCustom(_, let ids) where ids.contains(trackID):
                 pendingPlaylistIntents.append(hist)
@@ -2006,6 +2312,12 @@ final class AppCoordinator: ObservableObject {
         if downloadedMacPlaylistCounts != state.playlistTrackCounts {
             downloadedMacPlaylistCounts = state.playlistTrackCounts
         }
+        if downloadedMacAlbumIDs != state.spotifyAlbumIDs {
+            downloadedMacAlbumIDs = state.spotifyAlbumIDs
+        }
+        if downloadedMacAlbumCounts != state.albumTrackCounts {
+            downloadedMacAlbumCounts = state.albumTrackCounts
+        }
     }
 
     func chooseUnifiedMacLibraryDirectory() {
@@ -2069,6 +2381,19 @@ final class AppCoordinator: ObservableObject {
                 }
             default:
                 break
+            }
+        }
+        return out
+    }
+
+    /// Resolves which album folder(s) in `Albums/` a queued track belongs to.
+    private func targetCacheAlbums(for trackID: String) -> [(spotifyAlbumID: String, artist: String, name: String)] {
+        var out: [(spotifyAlbumID: String, artist: String, name: String)] = []
+        for intent in historicalPlaylistIntents {
+            if case .saveAlbum(let album, let orderedIDs, _) = intent, orderedIDs.contains(trackID) {
+                if !out.contains(where: { $0.spotifyAlbumID == album.id }) {
+                    out.append((album.id, album.artist, album.name))
+                }
             }
         }
         return out
@@ -2145,7 +2470,8 @@ final class AppCoordinator: ObservableObject {
         _ tracks: [SpotifyTrack],
         headline: String,
         coverURL: URL?,
-        intent: QueuedPlaylistIntent?
+        intent: QueuedPlaylistIntent?,
+        macOnly: Bool = false
     ) {
         let wasAlreadyRunning = activeSync != nil
         pendingMirroredSyncPrompt = nil
@@ -2157,17 +2483,30 @@ final class AppCoordinator: ObservableObject {
             completedFileByTrackID = [:]
             uncommittedTrackIDs = []
             historicalPlaylistIntents = []
+            macOnlySyncSession = macOnly
+        } else if !macOnly {
+            // If user queues an iPod sync while a Mac-only download is running, promote the session to flush to iPod
+            macOnlySyncSession = false
         }
 
         if let intent {
             pendingPlaylistIntents.append(intent)
             historicalPlaylistIntents.append(intent)
-            // Ensure any already-cached tracks in this playlist are immediately linked inside its playlist folder on Mac!
+            // Ensure any already-cached tracks in this playlist or album are immediately linked inside its folder on Mac!
             switch intent {
             case .mirrorSpotify(let playlist, _):
                 MacAudioCacheStore.shared.recordDownloadedPlaylist(
                     spotifyPlaylistID: playlist.id,
                     name: playlist.name,
+                    tracks: tracks.map { ($0.id, $0.title, $0.artist) }
+                )
+            case .saveAlbum(let album, _, _):
+                MacAudioCacheStore.shared.recordDownloadedAlbum(
+                    spotifyAlbumID: album.id,
+                    name: album.name,
+                    artist: album.artist,
+                    releaseYear: album.releaseYear,
+                    artworkURL: album.imageURL,
                     tracks: tracks.map { ($0.id, $0.title, $0.artist) }
                 )
             case .createCustom(let name, _):
@@ -2198,15 +2537,26 @@ final class AppCoordinator: ObservableObject {
                 syncQueueTracks.append(track)
             }
 
-            // Skip if already on iPod
-            if currentSnap.meta.isTrackOnIPod(
-                spotifyTrackID: track.id,
-                title: track.title,
-                artist: track.artist,
-                snapshot: currentSnap
-            ) != nil {
-                preExistingQueueIDs.insert(track.id)
-                continue
+            if macOnly {
+                if MacAudioCacheStore.shared.cachedAudioURL(
+                    for: track.id,
+                    title: track.title,
+                    artist: track.artist
+                ) != nil {
+                    preExistingQueueIDs.insert(track.id)
+                    continue
+                }
+            } else {
+                // Skip if already on iPod
+                if currentSnap.meta.isTrackOnIPod(
+                    spotifyTrackID: track.id,
+                    title: track.title,
+                    artist: track.artist,
+                    snapshot: currentSnap
+                ) != nil {
+                    preExistingQueueIDs.insert(track.id)
+                    continue
+                }
             }
 
             // Skip if already in-flight or completed in current queue
@@ -2344,6 +2694,7 @@ final class AppCoordinator: ObservableObject {
             guard let track = pipelineTracksByID[trackID] else { continue }
             perTrackStages[trackID] = .downloading(progress: 0.0)
             let destPlaylists = targetCachePlaylists(for: trackID)
+            let destAlbums = targetCacheAlbums(for: trackID)
 
             let downloader = self.downloader
             let weakCoordinator = self
@@ -2375,7 +2726,8 @@ final class AppCoordinator: ObservableObject {
                     let cachedDest = try MacAudioCacheStore.shared.storeDownloadedTrack(
                         sourceFileURL: dl.localFileURL,
                         track: track,
-                        targetPlaylists: destPlaylists
+                        targetPlaylists: destPlaylists,
+                        targetAlbums: destAlbums
                     )
 
                     await MainActor.run {
@@ -2416,13 +2768,76 @@ final class AppCoordinator: ObservableObject {
             && activeDownloadTasks.isEmpty
 
         if !isFlushingToIPod {
-            if allNetworkWavesDrained && (!uncommittedTrackIDs.isEmpty || !pendingPlaylistIntents.isEmpty) {
+            if macOnlySyncSession || activeDevice == nil {
+                if allNetworkWavesDrained {
+                    finalizeMacOnlySession()
+                }
+            } else if allNetworkWavesDrained && (!uncommittedTrackIDs.isEmpty || !pendingPlaylistIntents.isEmpty) {
                 flushReadyWorkToIPod(isFinalDrain: true)
             } else if uncommittedTrackIDs.count >= 10 {
                 flushReadyWorkToIPod(isFinalDrain: false)
             } else if allNetworkWavesDrained {
                 activeSync = nil
             }
+        }
+    }
+
+    private func finalizeMacOnlySession() {
+        let intents = pendingPlaylistIntents
+        pendingPlaylistIntents.removeAll()
+        let savedCount = uncommittedTrackIDs.count
+        uncommittedTrackIDs.removeAll()
+
+        for intent in intents {
+            switch intent {
+            case .mirrorSpotify(let playlist, let ids):
+                let pairs: [(String, String, String)] = ids.compactMap { id in
+                    guard let t = pipelineTracksByID[id] else { return nil }
+                    return (id, t.title, t.artist)
+                }
+                MacAudioCacheStore.shared.recordDownloadedPlaylist(
+                    spotifyPlaylistID: playlist.id,
+                    name: playlist.name,
+                    tracks: pairs
+                )
+            case .saveAlbum(let album, let ids, _):
+                let pairs: [(String, String, String)] = ids.compactMap { id in
+                    guard let t = pipelineTracksByID[id] else { return nil }
+                    return (id, t.title, t.artist)
+                }
+                MacAudioCacheStore.shared.recordDownloadedAlbum(
+                    spotifyAlbumID: album.id,
+                    name: album.name,
+                    artist: album.artist,
+                    releaseYear: album.releaseYear,
+                    artworkURL: album.imageURL,
+                    tracks: pairs
+                )
+            case .createCustom(let name, let ids):
+                let pairs: [(String, String, String)] = ids.compactMap { id in
+                    guard let t = pipelineTracksByID[id] else { return nil }
+                    return (id, t.title, t.artist)
+                }
+                MacAudioCacheStore.shared.recordDownloadedPlaylist(
+                    spotifyPlaylistID: nil,
+                    name: name,
+                    tracks: pairs
+                )
+            case .appendCustom:
+                break
+            }
+        }
+
+        refreshCachedMacTrackIDs()
+        activeSync = nil
+        macOnlySyncSession = false
+        let failCount = failedTrackIDsInQueue.count
+        if failCount > 0 {
+            showToast("Saved to Mac Library (\(failCount) failed — click Retry in Queue)", kind: .info)
+        } else if savedCount > 0 {
+            showToast("Saved \(savedCount) song\(savedCount == 1 ? "" : "s") to Mac Library", kind: .success)
+        } else {
+            showToast("Already saved in Mac Library", kind: .success)
         }
     }
 
@@ -2523,6 +2938,29 @@ final class AppCoordinator: ObservableObject {
                                 spotifyPlaylistID: playlist.id,
                                 name: playlist.name,
                                 tracks: playlistTrackPairs
+                            )
+                        case .saveAlbum(let album, let ids, let asPlaylist):
+                            let dbids = resolveOrderedDBIDs(for: ids, snap: workingSnap)
+                            if asPlaylist, !dbids.isEmpty {
+                                if let existingPL = workingSnap.userPlaylists.first(where: {
+                                    $0.name.caseInsensitiveCompare(album.name) == .orderedSame
+                                }) {
+                                    workingSnap = try store.updatePlaylist(id: existingPL.id, name: nil, trackDBIDs: dbids)
+                                } else {
+                                    workingSnap = try store.createCustomPlaylist(name: album.name, trackDBIDs: dbids)
+                                }
+                            }
+                            let albumTrackPairs: [(String, String, String)] = ids.compactMap { id in
+                                guard let t = tracksLookup[id] else { return nil }
+                                return (id, t.title, t.artist)
+                            }
+                            MacAudioCacheStore.shared.recordDownloadedAlbum(
+                                spotifyAlbumID: album.id,
+                                name: album.name,
+                                artist: album.artist,
+                                releaseYear: album.releaseYear,
+                                artworkURL: album.imageURL,
+                                tracks: albumTrackPairs
                             )
                         case .createCustom(let name, let ids):
                             let dbids = resolveOrderedDBIDs(for: ids, snap: workingSnap)
@@ -2776,14 +3214,30 @@ final class AppCoordinator: ObservableObject {
         )
         self.spotifyPlaylists = [liked, roadTrip, gym]
         let sampleTracks: [SpotifyTrack] = [
-            SpotifyTrack(id: "sp1", uri: "spotify:track:1", title: "Dreams", artist: "Fleetwood Mac", primaryArtist: "Fleetwood Mac", artists: ["Fleetwood Mac"], album: "Rumours", albumArtist: "Fleetwood Mac", trackNumber: 2, trackCount: 11, discNumber: 1, releaseYear: 1977, durationMS: 257000, isrc: "USWB10400042", albumArtURL: nil, spotifyURL: nil, explicit: false),
-            SpotifyTrack(id: "sp2", uri: "spotify:track:2", title: "Midnight City", artist: "M83", primaryArtist: "M83", artists: ["M83"], album: "Hurry Up, We're Dreaming", albumArtist: "M83", trackNumber: 2, trackCount: 22, discNumber: 1, releaseYear: 2011, durationMS: 243000, isrc: "GBCPZ1102607", albumArtURL: nil, spotifyURL: nil, explicit: false),
-            SpotifyTrack(id: "sp3", uri: "spotify:track:3", title: "Nights", artist: "Frank Ocean", primaryArtist: "Frank Ocean", artists: ["Frank Ocean"], album: "Blonde", albumArtist: "Frank Ocean", trackNumber: 9, trackCount: 17, discNumber: 1, releaseYear: 2016, durationMS: 307000, isrc: "QZ5AB1600009", albumArtURL: nil, spotifyURL: nil, explicit: true),
-            SpotifyTrack(id: "sp4", uri: "spotify:track:4", title: "Veridis Quo", artist: "Daft Punk", primaryArtist: "Daft Punk", artists: ["Daft Punk"], album: "Discovery", albumArtist: "Daft Punk", trackNumber: 11, trackCount: 14, discNumber: 1, releaseYear: 2001, durationMS: 345000, isrc: "GBDUW0000068", albumArtURL: nil, spotifyURL: nil, explicit: false),
-            SpotifyTrack(id: "sp5", uri: "spotify:track:5", title: "Ribs", artist: "Lorde", primaryArtist: "Lorde", artists: ["Lorde"], album: "Pure Heroine", albumArtist: "Lorde", trackNumber: 4, trackCount: 10, discNumber: 1, releaseYear: 2013, durationMS: 258000, isrc: "NZUM71300129", albumArtURL: nil, spotifyURL: nil, explicit: false),
+            SpotifyTrack(id: "sp1", uri: "spotify:track:1", title: "Dreams", artist: "Fleetwood Mac", primaryArtist: "Fleetwood Mac", artists: ["Fleetwood Mac"], album: "Rumours", albumID: "demo-album-rumours", albumArtist: "Fleetwood Mac", trackNumber: 2, trackCount: 11, discNumber: 1, releaseYear: 1977, durationMS: 257000, isrc: "USWB10400042", albumArtURL: nil, spotifyURL: nil, explicit: false),
+            SpotifyTrack(id: "sp2", uri: "spotify:track:2", title: "Midnight City", artist: "M83", primaryArtist: "M83", artists: ["M83"], album: "Hurry Up, We're Dreaming", albumID: "demo-album-m83", albumArtist: "M83", trackNumber: 2, trackCount: 22, discNumber: 1, releaseYear: 2011, durationMS: 243000, isrc: "GBCPZ1102607", albumArtURL: nil, spotifyURL: nil, explicit: false),
+            SpotifyTrack(id: "sp3", uri: "spotify:track:3", title: "Nights", artist: "Frank Ocean", primaryArtist: "Frank Ocean", artists: ["Frank Ocean"], album: "Blonde", albumID: "demo-album-blonde", albumArtist: "Frank Ocean", trackNumber: 9, trackCount: 17, discNumber: 1, releaseYear: 2016, durationMS: 307000, isrc: "QZ5AB1600009", albumArtURL: nil, spotifyURL: nil, explicit: true),
+            SpotifyTrack(id: "sp4", uri: "spotify:track:4", title: "Veridis Quo", artist: "Daft Punk", primaryArtist: "Daft Punk", artists: ["Daft Punk"], album: "Discovery", albumID: "demo-album-discovery", albumArtist: "Daft Punk", trackNumber: 11, trackCount: 14, discNumber: 1, releaseYear: 2001, durationMS: 345000, isrc: "GBDUW0000068", albumArtURL: nil, spotifyURL: nil, explicit: false),
+            SpotifyTrack(id: "sp5", uri: "spotify:track:5", title: "Ribs", artist: "Lorde", primaryArtist: "Lorde", artists: ["Lorde"], album: "Pure Heroine", albumID: "demo-album-pure", albumArtist: "Lorde", trackNumber: 4, trackCount: 10, discNumber: 1, releaseYear: 2013, durationMS: 258000, isrc: "NZUM71300129", albumArtURL: nil, spotifyURL: nil, explicit: false),
         ]
         self.tracksByPlaylistID[liked.id] = Array(sampleTracks.prefix(4))
         self.tracksByPlaylistID[roadTrip.id] = sampleTracks
         self.tracksByPlaylistID[gym.id] = Array(sampleTracks.suffix(3))
+
+        let rumours = SpotifyAlbum(id: "demo-album-rumours", name: "Rumours", artist: "Fleetwood Mac", releaseYear: 1977, trackCount: 4, albumType: "album")
+        let discovery = SpotifyAlbum(id: "demo-album-discovery", name: "Discovery", artist: "Daft Punk", releaseYear: 2001, trackCount: 3, albumType: "album")
+        self.spotifyAlbums = [rumours, discovery]
+        self.albumDetailsByID = [rumours.id: rumours, discovery.id: discovery]
+        self.tracksByAlbumID[rumours.id] = [
+            SpotifyTrack(id: "sp-rum-1", uri: "spotify:track:rum1", title: "Second Hand News", artist: "Fleetwood Mac", primaryArtist: "Fleetwood Mac", artists: ["Fleetwood Mac"], album: "Rumours", albumID: rumours.id, albumArtist: "Fleetwood Mac", trackNumber: 1, trackCount: 4, discNumber: 1, releaseYear: 1977, durationMS: 176000),
+            sampleTracks[0],
+            SpotifyTrack(id: "sp-rum-3", uri: "spotify:track:rum3", title: "Never Going Back Again", artist: "Fleetwood Mac", primaryArtist: "Fleetwood Mac", artists: ["Fleetwood Mac"], album: "Rumours", albumID: rumours.id, albumArtist: "Fleetwood Mac", trackNumber: 3, trackCount: 4, discNumber: 1, releaseYear: 1977, durationMS: 134000),
+            SpotifyTrack(id: "sp-rum-4", uri: "spotify:track:rum4", title: "The Chain", artist: "Fleetwood Mac", primaryArtist: "Fleetwood Mac", artists: ["Fleetwood Mac"], album: "Rumours", albumID: rumours.id, albumArtist: "Fleetwood Mac", trackNumber: 4, trackCount: 4, discNumber: 1, releaseYear: 1977, durationMS: 270000),
+        ]
+        self.tracksByAlbumID[discovery.id] = [
+            SpotifyTrack(id: "sp-dis-1", uri: "spotify:track:dis1", title: "One More Time", artist: "Daft Punk", primaryArtist: "Daft Punk", artists: ["Daft Punk"], album: "Discovery", albumID: discovery.id, albumArtist: "Daft Punk", trackNumber: 1, trackCount: 3, discNumber: 1, releaseYear: 2001, durationMS: 320000),
+            SpotifyTrack(id: "sp-dis-2", uri: "spotify:track:dis2", title: "Digital Love", artist: "Daft Punk", primaryArtist: "Daft Punk", artists: ["Daft Punk"], album: "Discovery", albumID: discovery.id, albumArtist: "Daft Punk", trackNumber: 2, trackCount: 3, discNumber: 1, releaseYear: 2001, durationMS: 298000),
+            sampleTracks[3],
+        ]
     }
 }

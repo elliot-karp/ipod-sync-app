@@ -689,6 +689,220 @@ final class SpotifyAudioKitTests: XCTestCase {
         }
     }
 
+    // MARK: - Album Decoding, URL Extraction & Client Fetching
+
+    func testSpotifyAlbumIDExtraction() {
+        XCTAssertEqual(
+            SpotifyAlbum.extractAlbumID(from: "https://open.spotify.com/album/1bt6q2SruMsBtcerNVtpZB?si=abc123"),
+            "1bt6q2SruMsBtcerNVtpZB"
+        )
+        XCTAssertEqual(
+            SpotifyAlbum.extractAlbumID(from: "spotify:album:1bt6q2SruMsBtcerNVtpZB"),
+            "1bt6q2SruMsBtcerNVtpZB"
+        )
+        XCTAssertEqual(
+            SpotifyAlbum.extractAlbumID(from: "  1bt6q2SruMsBtcerNVtpZB  "),
+            "1bt6q2SruMsBtcerNVtpZB"
+        )
+        XCTAssertNil(SpotifyAlbum.extractAlbumID(from: "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"))
+        XCTAssertNil(SpotifyAlbum.extractAlbumID(from: "not an album"))
+    }
+
+    func testDecodeSavedAlbumsAndAlbumDetailTracksInheritAlbumMetadata() throws {
+        let savedJSON = """
+        {
+          "items": [
+            null,
+            {
+              "added_at": "2026-01-01T00:00:00Z",
+              "album": {
+                "id": "1bt6q2SruMsBtcerNVtpZB",
+                "uri": "spotify:album:1bt6q2SruMsBtcerNVtpZB",
+                "name": "Rumours",
+                "album_type": "album",
+                "total_tracks": 11,
+                "release_date": "1977-02-04",
+                "artists": [{ "id": "a1", "name": "Fleetwood Mac" }],
+                "images": [
+                  { "url": "https://i.scdn.co/image/rumours-300", "width": 300, "height": 300 },
+                  { "url": "https://i.scdn.co/image/rumours-640", "width": 640, "height": 640 }
+                ],
+                "external_urls": { "spotify": "https://open.spotify.com/album/1bt6q2SruMsBtcerNVtpZB" }
+              }
+            }
+          ],
+          "total": 1,
+          "limit": 50,
+          "offset": 0,
+          "next": null
+        }
+        """.data(using: .utf8)!
+
+        let savedPage = try SpotifyAPIParser.decodeSavedAlbumsPage(from: savedJSON)
+        XCTAssertEqual(savedPage.items.count, 1)
+        let savedAlbum = savedPage.items[0]
+        XCTAssertEqual(savedAlbum.id, "1bt6q2SruMsBtcerNVtpZB")
+        XCTAssertEqual(savedAlbum.name, "Rumours")
+        XCTAssertEqual(savedAlbum.artist, "Fleetwood Mac")
+        XCTAssertEqual(savedAlbum.releaseYear, 1977)
+        XCTAssertEqual(savedAlbum.trackCount, 11)
+        XCTAssertEqual(savedAlbum.imageURL?.absoluteString, "https://i.scdn.co/image/rumours-640")
+        XCTAssertEqual(savedAlbum.displayTypeLabel, "Album")
+
+        let detailJSON = """
+        {
+          "id": "1bt6q2SruMsBtcerNVtpZB",
+          "uri": "spotify:album:1bt6q2SruMsBtcerNVtpZB",
+          "name": "Rumours",
+          "album_type": "album",
+          "total_tracks": 11,
+          "release_date": "1977-02-04",
+          "artists": [{ "id": "a1", "name": "Fleetwood Mac" }],
+          "images": [{ "url": "https://i.scdn.co/image/rumours-640", "width": 640, "height": 640 }],
+          "tracks": {
+            "items": [
+              {
+                "id": "t1",
+                "uri": "spotify:track:t1",
+                "name": "Dreams",
+                "type": "track",
+                "duration_ms": 257000,
+                "track_number": 2,
+                "disc_number": 1,
+                "explicit": false,
+                "artists": [{ "id": "a1", "name": "Fleetwood Mac" }]
+              }
+            ],
+            "total": 11,
+            "limit": 50,
+            "offset": 0,
+            "next": "https://api.spotify.com/v1/albums/1bt6q2SruMsBtcerNVtpZB/tracks?offset=50&limit=50"
+          }
+        }
+        """.data(using: .utf8)!
+
+        let detail = try SpotifyAPIParser.decodeAlbumDetail(from: detailJSON)
+        XCTAssertEqual(detail.album.name, "Rumours")
+        XCTAssertEqual(detail.tracks.count, 1)
+        XCTAssertEqual(detail.tracks[0].album, "Rumours")
+        XCTAssertEqual(detail.tracks[0].albumID, "1bt6q2SruMsBtcerNVtpZB")
+        XCTAssertEqual(detail.tracks[0].albumArtist, "Fleetwood Mac")
+        XCTAssertEqual(detail.tracks[0].releaseYear, 1977)
+        XCTAssertEqual(detail.tracks[0].trackCount, 11)
+        XCTAssertEqual(detail.tracks[0].albumArtURL?.absoluteString, "https://i.scdn.co/image/rumours-640")
+        XCTAssertEqual(
+            detail.nextTrackPageURL?.absoluteString,
+            "https://api.spotify.com/v1/albums/1bt6q2SruMsBtcerNVtpZB/tracks?offset=50&limit=50"
+        )
+    }
+
+    func testSpotifyClientFetchSavedAlbumsAndAlbumWithTracksPagination() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spotify-album-client-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sessionURL = tempDir.appendingPathComponent("session.json")
+        let bundle = SpotifySessionBundle(
+            accessToken: "valid_token",
+            refreshToken: "valid_refresh",
+            expiresAt: Date().addingTimeInterval(3600),
+            clientID: "test_client",
+            cachedUser: SpotifyUser(id: "u1", displayName: "Elliot")
+        )
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        try enc.encode(bundle).write(to: sessionURL)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockSpotifyURLProtocol.self]
+        let mockSession = URLSession(configuration: config)
+
+        MockSpotifyURLProtocol.requestHandler = { request in
+            let urlStr = request.url?.absoluteString ?? ""
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if urlStr.contains("/v1/me/albums") {
+                let body = """
+                {
+                  "items": [
+                    {
+                      "album": {
+                        "id": "al1",
+                        "name": "Discovery",
+                        "album_type": "album",
+                        "total_tracks": 2,
+                        "release_date": "2001-03-12",
+                        "artists": [{ "name": "Daft Punk" }]
+                      }
+                    }
+                  ],
+                  "total": 1,
+                  "next": null
+                }
+                """.data(using: .utf8)!
+                return (resp, body)
+            } else if urlStr.contains("/v1/albums/al1/tracks") {
+                let body = """
+                {
+                  "items": [
+                    {
+                      "id": "tr2",
+                      "name": "Aerodynamic",
+                      "type": "track",
+                      "duration_ms": 212000,
+                      "track_number": 2,
+                      "disc_number": 1,
+                      "artists": [{ "name": "Daft Punk" }]
+                    }
+                  ],
+                  "total": 2,
+                  "next": null
+                }
+                """.data(using: .utf8)!
+                return (resp, body)
+            } else if urlStr.contains("/v1/albums/al1") {
+                let body = """
+                {
+                  "id": "al1",
+                  "name": "Discovery",
+                  "album_type": "album",
+                  "total_tracks": 2,
+                  "release_date": "2001-03-12",
+                  "artists": [{ "name": "Daft Punk" }],
+                  "tracks": {
+                    "items": [
+                      {
+                        "id": "tr1",
+                        "name": "One More Time",
+                        "type": "track",
+                        "duration_ms": 320000,
+                        "track_number": 1,
+                        "disc_number": 1,
+                        "artists": [{ "name": "Daft Punk" }]
+                      }
+                    ],
+                    "total": 2,
+                    "next": "https://api.spotify.com/v1/albums/al1/tracks?offset=1&limit=50"
+                  }
+                }
+                """.data(using: .utf8)!
+                return (resp, body)
+            }
+            return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        defer { MockSpotifyURLProtocol.requestHandler = nil }
+
+        let client = SpotifyClient(sessionFileURL: sessionURL, urlSession: mockSession)
+        let savedAlbums = try await client.fetchSavedAlbums()
+        XCTAssertEqual(savedAlbums.count, 1)
+        XCTAssertEqual(savedAlbums[0].name, "Discovery")
+
+        let (album, tracks) = try await client.fetchAlbumWithTracks(id: "al1")
+        XCTAssertEqual(album.name, "Discovery")
+        XCTAssertEqual(tracks.map(\.title), ["One More Time", "Aerodynamic"])
+        XCTAssertEqual(tracks.map(\.albumID), ["al1", "al1"])
+    }
+
     // MARK: - Verification Helpers
 
     private func assertValid4thGenIPodM4A(at fileURL: URL, expectedTrack: SpotifyTrack) async throws {

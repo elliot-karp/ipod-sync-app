@@ -7,6 +7,8 @@ struct SidebarView: View {
     @State private var isIPodSectionExpanded: Bool = true
     @State private var isSpotifySectionExpanded: Bool = true
     @State private var isIPodPlaylistsExpanded: Bool = false
+    @State private var isSpotifyPlaylistsExpanded: Bool = true
+    @State private var isSpotifyAlbumsExpanded: Bool = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -383,8 +385,11 @@ struct SidebarView: View {
                 if let user = app.spotifyUser {
                     Menu {
                         Text("Signed in as \(user.displayName)")
-                        Button("Refresh Playlists") {
+                        Button("Refresh Library") {
                             Task { await app.refreshSpotifyPlaylists() }
+                        }
+                        Button("Open Album by Link…") {
+                            app.showOpenSpotifyAlbumSheet = true
                         }
                         Divider()
                         Button("Disconnect Spotify", role: .destructive) {
@@ -417,18 +422,160 @@ struct SidebarView: View {
                     }
                 } else {
                     let activeSpIDs = app.activelySyncingSpotifyPlaylistIDs
-                    let orderedSpotifyPlaylists = app.spotifyPlaylists.filter { activeSpIDs.contains($0.id) }
-                        + app.spotifyPlaylists.filter { !activeSpIDs.contains($0.id) }
+                    let likedPlaylist = app.spotifyPlaylists.first(where: { $0.isLikedSongs })
+                    let regularPlaylists = app.spotifyPlaylists.filter { !$0.isLikedSongs }
+                    let orderedRegularPlaylists = regularPlaylists.filter { activeSpIDs.contains($0.id) }
+                        + regularPlaylists.filter { !activeSpIDs.contains($0.id) }
 
-                    ForEach(orderedSpotifyPlaylists) { playlist in
+                    if let liked = likedPlaylist {
                         SidebarSpotifyPlaylistRow(
-                            playlist: playlist,
-                            syncSummary: app.syncSummary(for: playlist),
-                            isSyncingNow: activeSpIDs.contains(playlist.id),
-                            isSelected: app.selection == .spotifyPlaylist(playlist.id)
+                            playlist: liked,
+                            syncSummary: app.syncSummary(for: liked),
+                            isSyncingNow: activeSpIDs.contains(liked.id),
+                            isSelected: app.selection == .spotifyPlaylist(liked.id)
                         ) {
-                            app.selection = .spotifyPlaylist(playlist.id)
-                            app.loadTracksIfNeeded(for: playlist)
+                            app.selection = .spotifyPlaylist(liked.id)
+                            app.loadTracksIfNeeded(for: liked)
+                        }
+                    }
+
+                    // Collapsible Spotify Playlists subsection
+                    if !orderedRegularPlaylists.isEmpty {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isSpotifyPlaylistsExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .rotationEffect(.degrees(isSpotifyPlaylistsExpanded ? 90 : 0))
+                                    .frame(width: 12)
+                                Image(systemName: "music.note.list")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                Text("Playlists")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Spacer()
+                                Text("\(orderedRegularPlaylists.count)")
+                                    .font(.system(size: 11))
+                                    .monospacedDigit()
+                                    .foregroundStyle(AppTheme.textSecondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        SmoothCollapsible(isExpanded: isSpotifyPlaylistsExpanded) {
+                            VStack(spacing: 1) {
+                                ForEach(orderedRegularPlaylists) { playlist in
+                                    SidebarSpotifyPlaylistRow(
+                                        playlist: playlist,
+                                        syncSummary: app.syncSummary(for: playlist),
+                                        isSyncingNow: activeSpIDs.contains(playlist.id),
+                                        isSelected: app.selection == .spotifyPlaylist(playlist.id)
+                                    ) {
+                                        app.selection = .spotifyPlaylist(playlist.id)
+                                        app.loadTracksIfNeeded(for: playlist)
+                                    }
+                                    .padding(.leading, 10)
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible Saved Albums subsection (+ quick Open Album by Link button)
+                    let activeAlbumIDs = app.activelySyncingSpotifyAlbumIDs
+                    let orderedAlbums = app.spotifyAlbums.filter { activeAlbumIDs.contains($0.id) }
+                        + app.spotifyAlbums.filter { !activeAlbumIDs.contains($0.id) }
+
+                    HStack(spacing: 4) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isSpotifyAlbumsExpanded.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .rotationEffect(.degrees(isSpotifyAlbumsExpanded ? 90 : 0))
+                                    .frame(width: 12)
+                                Image(systemName: "square.stack")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                Text("Albums")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(AppTheme.textPrimary)
+                                Spacer()
+                                if !orderedAlbums.isEmpty {
+                                    Text("\(orderedAlbums.count)")
+                                        .font(.system(size: 11))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                }
+                            }
+                            .padding(.leading, 8)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            app.showOpenSpotifyAlbumSheet = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .frame(width: 20, height: 20)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(AppTheme.bgHover)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 4)
+                        .help("Open Spotify Album by Link…")
+                    }
+
+                    SmoothCollapsible(isExpanded: isSpotifyAlbumsExpanded) {
+                        if orderedAlbums.isEmpty {
+                            Button {
+                                app.showOpenSpotifyAlbumSheet = true
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: "link")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                    Text("Open album by link…")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                    Spacer()
+                                }
+                                .padding(.leading, 22)
+                                .padding(.trailing, 8)
+                                .padding(.vertical, 5)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            VStack(spacing: 1) {
+                                ForEach(orderedAlbums) { album in
+                                    SidebarSpotifyAlbumRow(
+                                        album: album,
+                                        syncSummary: app.syncSummary(for: album),
+                                        isSyncingNow: activeAlbumIDs.contains(album.id),
+                                        isSelected: app.selection == .spotifyAlbum(album.id)
+                                    ) {
+                                        app.openSpotifyAlbum(id: album.id, from: nil)
+                                    }
+                                    .padding(.leading, 10)
+                                }
+                            }
                         }
                     }
                 }
@@ -633,6 +780,95 @@ private struct SidebarSpotifyPlaylistRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct SidebarSpotifyAlbumRow: View {
+    let album: SpotifyAlbum
+    let syncSummary: AppCoordinator.SpotifyPlaylistSyncSummary
+    var isSyncingNow: Bool = false
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    private var rowBackgroundColor: Color {
+        if isSelected { return AppTheme.bgActive }
+        if isHovered { return AppTheme.bgHover }
+        return AppTheme.bgSidebar
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                CoverThumbnail(
+                    url: album.imageURL,
+                    titleSeed: album.name,
+                    size: 24,
+                    cornerRadius: 4
+                )
+
+                VStack(alignment: .leading, spacing: 0.5) {
+                    Text(album.name)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(1)
+
+                    Text(album.artist)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if isSyncingNow {
+                    Text("SYNCING")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(AppTheme.accent)
+                } else {
+                    HStack(spacing: 6) {
+                        if syncSummary.isDownloadedOnMac {
+                            DownloadedAndIPodStatusIcons(
+                                isDownloaded: true,
+                                isSyncedToIPod: syncSummary.isSyncedToIPod,
+                                slashKnockoutColor: rowBackgroundColor,
+                                iconSize: 11.5,
+                                downloadHelp: "\(syncSummary.cachedOnMacCount) of \(max(1, syncSummary.totalCount)) song(s) saved on this Mac",
+                                ipodHelp: syncSummary.isSyncedToIPod
+                                    ? "All \(syncSummary.onIPodCount) song(s) on connected iPod"
+                                    : (syncSummary.onIPodCount > 0
+                                        ? "\(syncSummary.onIPodCount) of \(syncSummary.totalCount) on connected iPod"
+                                        : "Saved on Mac — not synced to connected iPod yet")
+                            )
+                        }
+
+                        if album.trackCount > 0 {
+                            Text("\(album.trackCount)")
+                                .font(.system(size: 11))
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.textSecondary)
+                                .frame(width: 24, alignment: .trailing)
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? AppTheme.bgActive
+                            : (isHovered ? AppTheme.bgHover : Color.clear)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(album.name) — \(album.artist)")
         .onHover { isHovered = $0 }
     }
 }

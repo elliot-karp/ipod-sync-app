@@ -53,6 +53,17 @@ private struct MainWindowInnerView: View {
                 app.createCustomPlaylist(name: name)
             }
         }
+        .sheet(isPresented: $app.showOpenSpotifyAlbumSheet) {
+            playlistEditorSheet(
+                title: "Open Spotify Album",
+                subtitle: "Paste a Spotify album link (open.spotify.com/album/…) or URI to view and save the full album.",
+                confirmTitle: "Open Album",
+                initialText: "",
+                placeholder: "https://open.spotify.com/album/…"
+            ) { input in
+                app.openSpotifyAlbum(fromInput: input)
+            }
+        }
         .sheet(item: $app.renamePlaylistTarget) { target in
             playlistEditorSheet(
                 title: "Rename Playlist",
@@ -199,6 +210,12 @@ private struct MainWindowInnerView: View {
             } else {
                 SpotifyConnectView()
             }
+        case .spotifyAlbum(let albumID):
+            if let album = app.resolvedSpotifyAlbum(for: albumID) {
+                SpotifyAlbumDetailView(album: album)
+            } else {
+                SpotifyConnectView()
+            }
         }
     }
 
@@ -207,6 +224,7 @@ private struct MainWindowInnerView: View {
         subtitle: String,
         confirmTitle: String,
         initialText: String,
+        placeholder: String = "Playlist name",
         onCommit: @escaping (String) -> Void
     ) -> some View {
         PlaylistPromptModal(
@@ -214,12 +232,15 @@ private struct MainWindowInnerView: View {
             subtitle: subtitle,
             confirmTitle: confirmTitle,
             initialText: initialText,
+            placeholder: placeholder,
             onCancel: {
                 app.showNewPlaylistSheet = false
+                app.showOpenSpotifyAlbumSheet = false
                 app.renamePlaylistTarget = nil
             },
             onCommit: { name in
                 app.showNewPlaylistSheet = false
+                app.showOpenSpotifyAlbumSheet = false
                 app.renamePlaylistTarget = nil
                 onCommit(name)
             }
@@ -327,6 +348,7 @@ private struct PlaylistPromptModal: View {
     let title: String
     let subtitle: String
     let confirmTitle: String
+    let placeholder: String
     @State var text: String
     let onCancel: () -> Void
     let onCommit: (String) -> Void
@@ -336,12 +358,14 @@ private struct PlaylistPromptModal: View {
         subtitle: String,
         confirmTitle: String,
         initialText: String,
+        placeholder: String = "Playlist name",
         onCancel: @escaping () -> Void,
         onCommit: @escaping (String) -> Void
     ) {
         self.title = title
         self.subtitle = subtitle
         self.confirmTitle = confirmTitle
+        self.placeholder = placeholder
         self._text = State(initialValue: initialText)
         self.onCancel = onCancel
         self.onCommit = onCommit
@@ -358,7 +382,7 @@ private struct PlaylistPromptModal: View {
                 .foregroundStyle(AppTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            TextField("Playlist name", text: $text)
+            TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .foregroundStyle(AppTheme.textPrimary)

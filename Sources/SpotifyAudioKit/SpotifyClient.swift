@@ -251,6 +251,106 @@ public actor SpotifyClient {
         return allPlaylists
     }
 
+    /// Fetches all of the user's saved albums from `GET /v1/me/albums?limit=50` (covered by `user-library-read`).
+    public func fetchSavedAlbums() async throws -> [SpotifyAlbum] {
+        var allAlbums: [SpotifyAlbum] = []
+        var seenIDs: Set<String> = []
+        var nextURL: URL? = {
+            var comps = URLComponents(
+                url: Self.apiBaseURL.appendingPathComponent("me/albums"),
+                resolvingAgainstBaseURL: false
+            )!
+            comps.queryItems = [
+                URLQueryItem(name: "limit", value: "50"),
+                URLQueryItem(name: "offset", value: "0")
+            ]
+            return comps.url
+        }()
+
+        while let pageURL = nextURL {
+            try Task.checkCancellation()
+            let data = try await authorizedGET(url: pageURL)
+            let page: SpotifyAPIParser.Page<SpotifyAlbum>
+            do {
+                page = try SpotifyAPIParser.decodeSavedAlbumsPage(from: data)
+            } catch {
+                throw SpotifyError.decodingFailed(error.localizedDescription)
+            }
+
+            for album in page.items where seenIDs.insert(album.id).inserted {
+                allAlbums.append(album)
+            }
+            nextURL = page.nextURL
+        }
+
+        return allAlbums
+    }
+
+    /// Fetches a full album object AND all of its tracks from `GET /v1/albums/{id}` (plus any remaining pages if >50 tracks).
+    public func fetchAlbumWithTracks(id: String) async throws -> (album: SpotifyAlbum, tracks: [SpotifyTrack]) {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let url = Self.apiBaseURL
+            .appendingPathComponent("albums")
+            .appendingPathComponent(encodedID)
+
+        let data = try await authorizedGET(url: url)
+        let decoded: (album: SpotifyAlbum, tracks: [SpotifyTrack], nextTrackPageURL: URL?)
+        do {
+            decoded = try SpotifyAPIParser.decodeAlbumDetail(from: data)
+        } catch {
+            throw SpotifyError.decodingFailed(error.localizedDescription)
+        }
+
+        var tracks = decoded.tracks
+        var cursor = decoded.nextTrackPageURL
+        while let pageURL = cursor {
+            try Task.checkCancellation()
+            let pageData = try await authorizedGET(url: pageURL)
+            let page: SpotifyAPIParser.Page<SpotifyTrack>
+            do {
+                page = try SpotifyAPIParser.decodeAlbumTracksPage(from: pageData, album: decoded.album)
+            } catch {
+                throw SpotifyError.decodingFailed(error.localizedDescription)
+            }
+            tracks.append(contentsOf: page.items)
+            cursor = page.nextURL
+        }
+
+        return (decoded.album, tracks)
+    }
+
+    /// Fetches all tracks for a given `SpotifyAlbum` from `GET /v1/albums/{id}/tracks?limit=50`.
+    public func fetchTracks(for album: SpotifyAlbum) async throws -> [SpotifyTrack] {
+        let encodedID = album.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? album.id
+        var comps = URLComponents(
+            url: Self.apiBaseURL
+                .appendingPathComponent("albums")
+                .appendingPathComponent(encodedID)
+                .appendingPathComponent("tracks"),
+            resolvingAgainstBaseURL: false
+        )!
+        comps.queryItems = [
+            URLQueryItem(name: "limit", value: "50"),
+            URLQueryItem(name: "offset", value: "0")
+        ]
+
+        var tracks: [SpotifyTrack] = []
+        var cursor: URL? = comps.url
+        while let pageURL = cursor {
+            try Task.checkCancellation()
+            let data = try await authorizedGET(url: pageURL)
+            let page: SpotifyAPIParser.Page<SpotifyTrack>
+            do {
+                page = try SpotifyAPIParser.decodeAlbumTracksPage(from: data, album: album)
+            } catch {
+                throw SpotifyError.decodingFailed(error.localizedDescription)
+            }
+            tracks.append(contentsOf: page.items)
+            cursor = page.nextURL
+        }
+        return tracks
+    }
+
     /// Fetches all tracks in a playlist (or Liked Songs when `playlist.isLikedSongs == true`),
     /// reporting `(loadedCount, totalCount)` via `onProgress`.
     public func fetchTracks(

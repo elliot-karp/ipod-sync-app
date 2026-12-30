@@ -86,12 +86,41 @@ public struct MacBackupManifest: Codable, Sendable, Equatable {
         }
     }
 
+    public struct AlbumRecord: Codable, Sendable, Equatable {
+        public var name: String
+        public var artist: String
+        public var spotifyAlbumID: String
+        public var releaseYear: Int?
+        public var artworkURL: String?
+        public var orderedRelativePaths: [String]
+        public var orderedSpotifyTrackIDs: [String]?
+
+        public init(
+            name: String,
+            artist: String,
+            spotifyAlbumID: String,
+            releaseYear: Int? = nil,
+            artworkURL: String? = nil,
+            orderedRelativePaths: [String],
+            orderedSpotifyTrackIDs: [String]? = nil
+        ) {
+            self.name = name
+            self.artist = artist
+            self.spotifyAlbumID = spotifyAlbumID
+            self.releaseYear = releaseYear
+            self.artworkURL = artworkURL
+            self.orderedRelativePaths = orderedRelativePaths
+            self.orderedSpotifyTrackIDs = orderedSpotifyTrackIDs
+        }
+    }
+
     public var version: Int = 2
     public var exportedAt: Date
     public var sourceIPodName: String
     public var wasOffloaded: Bool
     public var tracks: [TrackRecord]
     public var playlists: [PlaylistRecord]
+    public var albums: [AlbumRecord]?
 
     public init(
         version: Int = 2,
@@ -99,7 +128,8 @@ public struct MacBackupManifest: Codable, Sendable, Equatable {
         sourceIPodName: String,
         wasOffloaded: Bool,
         tracks: [TrackRecord],
-        playlists: [PlaylistRecord]
+        playlists: [PlaylistRecord],
+        albums: [AlbumRecord]? = nil
     ) {
         self.version = version
         self.exportedAt = exportedAt
@@ -107,6 +137,7 @@ public struct MacBackupManifest: Codable, Sendable, Equatable {
         self.wasOffloaded = wasOffloaded
         self.tracks = tracks
         self.playlists = playlists
+        self.albums = albums
     }
 
     public static func unifiedManifestURL(in folderURL: URL) -> URL {
@@ -192,6 +223,22 @@ public struct MacBackupManifest: Codable, Sendable, Equatable {
             } else {
                 base.playlists.append(incomingPL)
             }
+        }
+
+        if let incomingAlbums = self.albums, !incomingAlbums.isEmpty {
+            var mergedAlbums = base.albums ?? []
+            for incomingAlbum in incomingAlbums {
+                if let idx = mergedAlbums.firstIndex(where: { $0.spotifyAlbumID == incomingAlbum.spotifyAlbumID }) {
+                    var updated = incomingAlbum
+                    if updated.orderedSpotifyTrackIDs == nil {
+                        updated.orderedSpotifyTrackIDs = mergedAlbums[idx].orderedSpotifyTrackIDs
+                    }
+                    mergedAlbums[idx] = updated
+                } else {
+                    mergedAlbums.append(incomingAlbum)
+                }
+            }
+            base.albums = mergedAlbums
         }
         return base
     }

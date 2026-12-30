@@ -82,6 +82,7 @@ final class MacAudioCacheStore: @unchecked Sendable {
     private static func ensureStandardDirectories(in root: URL) {
         let fm = FileManager.default
         try? fm.createDirectory(at: root.appendingPathComponent("Playlists", isDirectory: true), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: root.appendingPathComponent("Albums", isDirectory: true), withIntermediateDirectories: true)
         try? fm.createDirectory(at: root.appendingPathComponent("Podcasts", isDirectory: true), withIntermediateDirectories: true)
         try? fm.createDirectory(at: root.appendingPathComponent("Unsorted Songs", isDirectory: true), withIntermediateDirectories: true)
         try? fm.createDirectory(at: root.appendingPathComponent(MacBackupManifest.hiddenDirectoryName, isDirectory: true), withIntermediateDirectories: true)
@@ -121,6 +122,8 @@ final class MacAudioCacheStore: @unchecked Sendable {
         let normalizedArtistTitleKeys: Set<String>
         let spotifyPlaylistIDs: Set<String>
         let playlistTrackCounts: [String: Int]
+        let spotifyAlbumIDs: Set<String>
+        let albumTrackCounts: [String: Int]
     }
 
     func snapshotState() -> SnapshotState {
@@ -150,11 +153,28 @@ final class MacAudioCacheStore: @unchecked Sendable {
             }
         }
 
+        var downloadedAlbumIDs = Set<String>()
+        var countsByAlbumID: [String: Int] = [:]
+        for al in manifest.albums ?? [] {
+            guard !al.spotifyAlbumID.isEmpty else { continue }
+            let existingFilesCount = al.orderedRelativePaths.filter {
+                fm.fileExists(atPath: rootDirectory.appendingPathComponent($0).path)
+            }.count
+            let spTrackedCount = (al.orderedSpotifyTrackIDs ?? []).filter { validTrackIDs.contains($0) }.count
+            let availableCount = max(existingFilesCount, spTrackedCount)
+            if availableCount > 0 {
+                downloadedAlbumIDs.insert(al.spotifyAlbumID)
+                countsByAlbumID[al.spotifyAlbumID] = availableCount
+            }
+        }
+
         return SnapshotState(
             trackIDs: validTrackIDs,
             normalizedArtistTitleKeys: Set(relPathByNormalizedArtistTitle.keys),
             spotifyPlaylistIDs: downloadedPlaylistIDs,
-            playlistTrackCounts: countsByPlaylistID
+            playlistTrackCounts: countsByPlaylistID,
+            spotifyAlbumIDs: downloadedAlbumIDs,
+            albumTrackCounts: countsByAlbumID
         )
     }
 
@@ -265,7 +285,8 @@ final class MacAudioCacheStore: @unchecked Sendable {
     func storeDownloadedTrack(
         sourceFileURL: URL,
         track: SpotifyTrack,
-        targetPlaylists: [(spotifyPlaylistID: String?, name: String)]
+        targetPlaylists: [(spotifyPlaylistID: String?, name: String)],
+        targetAlbums: [(spotifyAlbumID: String, artist: String, name: String)] = []
     ) throws -> URL {
         let fm = FileManager.default
         let cleanFilename = Self.humanMP3FileName(artist: track.artist, title: track.title)
@@ -276,7 +297,7 @@ final class MacAudioCacheStore: @unchecked Sendable {
         var primarySavedURL: URL?
         var writtenRelPaths: [String] = []
 
-        if targetPlaylists.isEmpty {
+        if targetPlaylists.isEmpty && targetAlbums.isEmpty {
             let unsortedDir = rootDirectory.appendingPathComponent("Unsorted Songs", isDirectory: true)
             try fm.createDirectory(at: unsortedDir, withIntermediateDirectories: true)
             let destURL = uniqueDestinationLocked(
@@ -295,6 +316,33 @@ final class MacAudioCacheStore: @unchecked Sendable {
             for dest in targetPlaylists {
                 let subFolder = resolvedPlaylistSubfolderNameLocked(spotifyPlaylistID: dest.spotifyPlaylistID, preferredName: dest.name)
                 let relFolder = "Playlists/\(subFolder)"
+                let folderURL = rootDirectory.appendingPathComponent(relFolder, isDirectory: true)
+                try fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+                let destURL = uniqueDestinationLocked(
+                    in: folderURL,
+                    relativeFolder: relFolder,
+                    preferredFileName: cleanFilename,
+                    forSpotifyTrackID: track.id
+                )
+                if fm.fileExists(atPath: destURL.path) {
+                    try? fm.removeItem(at: destURL)
+                }
+
+                if let existingPrimary = primarySavedURL, existingPrimary.path != destURL.path {
+                    if (try? fm.linkItem(at: existingPrimary, to: destURL)) == nil {
+                        try fm.copyItem(at: existingPrimary, to: destURL)
+                    }
+                } else {
+                    try fm.copyItem(at: sourceFileURL, to: destURL)
+                    primarySavedURL = destURL
+                }
+                writtenRelPaths.append("\(relFolder)/\(destURL.lastPathComponent)")
+            }
+
+            for albumDest in targetAlbums {
+                let subFolder = Self.albumFolderName(artist: albumDest.artist, album: albumDest.name)
+                let relFolder = "Albums/\(subFolder)"
                 let folderURL = rootDirectory.appendingPathComponent(relFolder, isDirectory: true)
                 try fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
 
@@ -469,6 +517,107 @@ final class MacAudioCacheStore: @unchecked Sendable {
         saveManifestLocked()
     }
 
+    static func albumFolderName(artist: String, album: String) -> String {
+        let a = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = album.trimmingCharacters(in: .whitespacesAndNewlines)
+        let combined = a.isEmpty ? b : "\(a) - \(b)"
+        return Self.safeFolderName(combined)
+    }
+
+    /// Ensures every track in a downloaded/synced album is linked inside `Albums/<Artist - Album>/` and recorded in `.ipodsync/library.json`.
+    func recordDownloadedAlbum(
+        spotifyAlbumID: String,
+        name: String,
+        artist: String,
+        releaseYear: Int?,
+        artworkURL: URL?,
+        tracks: [(spotifyTrackID: String, title: String, artist: String)]
+    ) {
+        let fm = FileManager.default
+        lock.lock()
+        defer { lock.unlock() }
+
+        let subFolder = Self.albumFolderName(artist: artist, album: name)
+        let relFolder = "Albums/\(subFolder)"
+        let folderURL = rootDirectory.appendingPathComponent(relFolder, isDirectory: true)
+        try? fm.createDirectory(at: folderURL, withIntermediateDirectories: true)
+
+        var orderedSpIDs: [String] = []
+        var orderedRels: [String] = []
+        orderedSpIDs.reserveCapacity(tracks.count)
+        orderedRels.reserveCapacity(tracks.count)
+
+        for item in tracks {
+            orderedSpIDs.append(item.spotifyTrackID)
+            let existingSource: URL? = {
+                if let rel = relPathBySpotifyTrackID[item.spotifyTrackID] {
+                    let u = rootDirectory.appendingPathComponent(rel)
+                    if fm.fileExists(atPath: u.path) { return u }
+                }
+                if let artTitleKey = SyncMetadataIndex.normalizedArtistTitleKey(artist: item.artist, title: item.title),
+                   let rel = relPathByNormalizedArtistTitle[artTitleKey] {
+                    let u = rootDirectory.appendingPathComponent(rel)
+                    if fm.fileExists(atPath: u.path) { return u }
+                }
+                return nil
+            }()
+
+            guard let sourceURL = existingSource else { continue }
+
+            let ext = sourceURL.pathExtension.isEmpty ? "mp3" : sourceURL.pathExtension
+            let preferredFile = Self.humanAudioFileName(artist: item.artist, title: item.title, ext: ext)
+            let targetURL = uniqueDestinationLocked(
+                in: folderURL,
+                relativeFolder: relFolder,
+                preferredFileName: preferredFile,
+                forSpotifyTrackID: item.spotifyTrackID
+            )
+            if !fm.fileExists(atPath: targetURL.path) {
+                if (try? fm.linkItem(at: sourceURL, to: targetURL)) == nil {
+                    try? fm.copyItem(at: sourceURL, to: targetURL)
+                }
+            }
+
+            let relPath = "\(relFolder)/\(targetURL.lastPathComponent)"
+            orderedRels.append(relPath)
+            if relPathBySpotifyTrackID[item.spotifyTrackID] == nil {
+                relPathBySpotifyTrackID[item.spotifyTrackID] = relPath
+            }
+            if let artTitleKey = SyncMetadataIndex.normalizedArtistTitleKey(artist: item.artist, title: item.title) {
+                relPathByNormalizedArtistTitle[artTitleKey] = relPath
+            }
+            upsertTrackRecordIfMissingLocked(
+                relativePath: relPath,
+                spotifyTrackID: item.spotifyTrackID,
+                title: item.title,
+                artist: item.artist
+            )
+        }
+
+        let record = MacBackupManifest.AlbumRecord(
+            name: name,
+            artist: artist,
+            spotifyAlbumID: spotifyAlbumID,
+            releaseYear: releaseYear,
+            artworkURL: artworkURL?.absoluteString,
+            orderedRelativePaths: orderedRels,
+            orderedSpotifyTrackIDs: orderedSpIDs
+        )
+        var currentAlbums = manifest.albums ?? []
+        if let idx = currentAlbums.firstIndex(where: { $0.spotifyAlbumID == spotifyAlbumID }) {
+            var merged = record
+            if merged.orderedRelativePaths.isEmpty {
+                merged.orderedRelativePaths = currentAlbums[idx].orderedRelativePaths
+            }
+            currentAlbums[idx] = merged
+        } else {
+            currentAlbums.append(record)
+        }
+        manifest.albums = currentAlbums
+        manifest.exportedAt = Date()
+        saveManifestLocked()
+    }
+
     // MARK: - In-Memory Lookup & Legacy Migrations
 
     private func rebuildInMemoryLookups() {
@@ -492,9 +641,9 @@ final class MacAudioCacheStore: @unchecked Sendable {
             }
         }
 
-        // 2. Scan `Playlists/`, `Podcasts/`, and `Unsorted Songs/` for any manually dropped files (or recover ID3 `spotify:track:<id>` comments if `library.json` was ever missing!)
+        // 2. Scan `Playlists/`, `Albums/`, `Podcasts/`, and `Unsorted Songs/` for any manually dropped files (or recover ID3 `spotify:track:<id>` comments if `library.json` was ever missing!)
         let basePrefix = rootDirectory.standardizedFileURL.path + "/"
-        for bucket in ["Playlists", "Podcasts", "Unsorted Songs"] {
+        for bucket in ["Playlists", "Albums", "Podcasts", "Unsorted Songs"] {
             let bucketDir = rootDirectory.appendingPathComponent(bucket, isDirectory: true)
             guard let enumerator = fm.enumerator(
                 at: bucketDir,
@@ -530,7 +679,7 @@ final class MacAudioCacheStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let reserved: Set<String> = [".ipodsync", "Playlists", "Podcasts", "Unsorted Songs"]
+        let reserved: Set<String> = [".ipodsync", "Playlists", "Albums", "Podcasts", "Unsorted Songs"]
         let topEntries = (try? fm.contentsOfDirectory(at: rootDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
         var movedAnyFolder = false
 
