@@ -8,8 +8,8 @@ cd "${PROJECT_ROOT}"
 APP_NAME="iPod Sync"
 EXECUTABLE_NAME="IPodSync"
 BUNDLE_ID="com.elliot.ipodsync"
-APP_VERSION="${APP_VERSION:-1.0.5}"
-BUILD_NUMBER="${BUILD_NUMBER:-6}"
+APP_VERSION="${APP_VERSION:-1.0.6}"
+BUILD_NUMBER="${BUILD_NUMBER:-7}"
 SPOTIFY_DEFAULT_CLIENT_ID="${SPOTIFY_CLIENT_ID:-}"
 if [[ -z "${SPOTIFY_DEFAULT_CLIENT_ID}" && -f "${PROJECT_ROOT}/.spotify-client-id" ]]; then
     SPOTIFY_DEFAULT_CLIENT_ID="$(tr -d '[:space:]' < "${PROJECT_ROOT}/.spotify-client-id")"
@@ -88,7 +88,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>12.0</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key>

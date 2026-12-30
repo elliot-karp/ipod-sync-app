@@ -490,7 +490,7 @@ private struct SmoothCollapsible<Content: View>: View {
                     .onAppear {
                         measuredHeight = geo.size.height
                     }
-                    .onChange(of: geo.size.height) { _, newHeight in
+                    .onChange(of: geo.size.height) { newHeight in
                         measuredHeight = newHeight
                     }
             }

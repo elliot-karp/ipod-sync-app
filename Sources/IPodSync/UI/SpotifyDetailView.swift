@@ -320,7 +320,7 @@ struct SpotifyPlaylistDetailView: View {
             }
         }
         .background(AppTheme.bgMain)
-        .onChange(of: playlist.id) { _, _ in
+        .onChange(of: playlist.id) { _ in
             selectedTrackIDs.removeAll()
             searchText = ""
             app.refreshCachedMacTrackIDs()
@@ -527,7 +527,7 @@ struct SpotifyPlaylistDetailView: View {
                 .frame(width: 48, alignment: .trailing)
         }
         .font(.system(size: 10.5, weight: .semibold))
-        .tracking(0.7)
+        .trackingCompat(0.7)
         .foregroundStyle(AppTheme.textSecondary)
         .padding(.horizontal, 24)
         .padding(.vertical, 8)

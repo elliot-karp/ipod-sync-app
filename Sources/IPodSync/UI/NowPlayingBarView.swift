@@ -308,7 +308,7 @@ struct AnimatedNowPlayingBars: View {
         }
         .frame(width: 14, height: 16, alignment: .bottom)
         .onAppear { animate = isPlaying }
-        .onChange(of: isPlaying) { _, newVal in
+        .onChange(of: isPlaying) { newVal in
             animate = newVal
         }
     }

@@ -149,3 +149,14 @@ public enum AppTheme {
         return String(format: "%d:%02d", minutes, seconds)
     }
 }
+
+extension View {
+    @ViewBuilder
+    func trackingCompat(_ tracking: CGFloat) -> some View {
+        if #available(macOS 13.0, *) {
+            self.tracking(tracking)
+        } else {
+            self
+        }
+    }
+}

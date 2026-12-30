@@ -35,11 +35,11 @@ struct IPodSyncApp: App {
             MainWindowView()
                 .environmentObject(coordinator)
                 .preferredColorScheme(coordinator.themePreference.preferredColorScheme)
-                .frame(minWidth: 940, minHeight: 620)
+                .frame(minWidth: 940, idealWidth: 1120, minHeight: 620, idealHeight: 720)
                 .ignoresSafeArea(.container, edges: .top)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1120, height: 720)
+        .defaultSizeCompat(width: 1120, height: 720)
         .commands {
             CommandMenu("Appearance") {
                 ForEach(ThemePreference.allCases) { pref in
@@ -145,6 +145,16 @@ struct IPodSyncApp: App {
                     coordinator.checkOrUpdateYtDlp()
                 }
             }
+        }
+    }
+}
+
+private extension Scene {
+    func defaultSizeCompat(width: CGFloat, height: CGFloat) -> some Scene {
+        if #available(macOS 13.0, *) {
+            return self.defaultSize(width: width, height: height)
+        } else {
+            return self
         }
     }
 }

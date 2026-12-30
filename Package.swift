@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "IPodSync",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v12)
     ],
     products: [
         .library(name: "IPodCore", targets: ["IPodCore"]),

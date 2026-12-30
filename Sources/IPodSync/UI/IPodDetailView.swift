@@ -260,7 +260,7 @@ private struct IPodDetailInnerView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
-        .onChange(of: mode) { _, _ in
+        .onChange(of: mode) { _ in
             selectedDBIDs.removeAll()
             searchText = ""
         }
@@ -298,8 +298,8 @@ private struct IPodDetailInnerView: View {
             HStack(spacing: 12) {
                 Text("PLAYLISTS (\(nodes.count))")
                     .font(.system(size: 10.5, weight: .semibold))
-                    .monospacedDigit()
                     .tracking(0.8)
+                    .monospacedDigit()
                     .foregroundStyle(AppTheme.textSecondary)
 
                 Spacer()
@@ -1025,7 +1025,7 @@ private struct IPodDetailInnerView: View {
                 .frame(width: 48, alignment: .trailing)
         }
         .font(.system(size: 10.5, weight: .semibold))
-        .tracking(0.7)
+        .trackingCompat(0.7)
         .foregroundStyle(AppTheme.textSecondary)
         .padding(.horizontal, 24)
         .padding(.vertical, 8)

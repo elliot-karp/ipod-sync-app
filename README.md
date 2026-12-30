@@ -1,7 +1,7 @@
 # iPod Sync
 
 [![CI](https://github.com/elliot-karp/ipod-sync-app/actions/workflows/ci.yml/badge.svg)](https://github.com/elliot-karp/ipod-sync-app/actions/workflows/ci.yml)
-![Platform](https://img.shields.io/badge/platform-macOS%2014%2B%20(Apple%20Silicon)-111318)
+![Platform](https://img.shields.io/badge/platform-macOS%2012%2B%20(Apple%20Silicon)-111318)
 ![Swift](https://img.shields.io/badge/Swift-6.0-F05138)
 ![License](https://img.shields.io/badge/license-MIT-1ED760)
 
@@ -43,7 +43,7 @@ A native, self-contained macOS SwiftUI application (`iPod Sync.app`) and CLI (`i
 ## Build from Source
 
 ### Prerequisites
-- macOS 14+ (Apple Silicon `arm64`)
+- macOS 12+ (Apple Silicon `arm64`)
 - Xcode 16+ / Swift 6.0 toolchain
 
 ### 1. Helper Binaries (`yt-dlp` & `ffmpeg`)
